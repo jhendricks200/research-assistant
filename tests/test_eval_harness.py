@@ -28,7 +28,7 @@ import embedder  # noqa: E402
 import pipeline  # noqa: E402
 import query_rewriter  # noqa: E402
 from eval.harness import __main__ as cli  # noqa: E402
-from eval.harness import build, llm, prompts, score, stats  # noqa: E402
+from eval.harness import baseline_v1, build, llm, prompts, score, stats  # noqa: E402
 from eval.harness import suite as suite_mod  # noqa: E402
 
 SUITE_CFG = {
@@ -68,7 +68,7 @@ class FakeModel:
                                model=self.serve_as or kw["model"], stop_reason="end_turn")
 
     def _free(self, system, user):
-        if system == query_rewriter._SYSTEM:
+        if system == baseline_v1.SYSTEM:
             q = user.rsplit("Current question: ", 1)[-1]
             return json.dumps({"standalone": q, "variations": [q + " explained"]})
         if system == prompts.CLOSED_BOOK_SYSTEM:
@@ -156,7 +156,12 @@ def test_end_to_end(env, capsys):
     with pytest.raises(SystemExit, match="sealed until"):
         run("retrieve", "shipped", "--split", "test")
 
-    run("retrieve", "shipped", "vector", "bm25", "shipped_no_rewrite", "--split", "dev")
+    run("retrieve", "shipped", "baseline_v1", "top8", "vector", "bm25", "no_translation", "shipped_no_rewrite",
+        "--split", "dev")
+    rows = suite_mod.read_jsonl(env.root / "runs" / "shipped" / "dev" / "retrieval.jsonl")
+    assert rows[0]["queries"]["translations"] and rows[0]["queries"]["translations"][0] in rows[0]["queries"]["keyword"]
+    old = suite_mod.read_jsonl(env.root / "runs" / "baseline_v1" / "dev" / "retrieval.jsonl")
+    assert isinstance(old[0]["queries"], list) and len(old[0]["passages"]) <= 8
     run("pool")
     run("qrels", "--split", "dev")
     run("qrels-validate")
@@ -232,6 +237,7 @@ def test_multilingual_lab_runs_end_to_end(env, capsys, monkeypatch):
     monkeypatch.setattr(lab_ml, "_encoder", lambda: (_FakeEncoder(), "cpu"))
     monkeypatch.setattr(lab_ml, "_reranker", lambda: _FakeEncoder())
     s = suite_mod.Suite("t")
+    # the lab predates the app's plan cache: give it the old shipped runs' file names
     lab_ml.dump(s)
     lab_ml.census(s)
     lab_ml.kw_build(s)
@@ -248,6 +254,21 @@ def test_multilingual_lab_runs_end_to_end(env, capsys, monkeypatch):
     assert lab.rw[key]["t"] and lab.rank(key, n=5) and lab.rank(key, n=5, rerank=True)
     # the keyword index matches Cyrillic and Chinese, which the app's tokenizer drops
     assert lab_ml.kw_tokens("курс евро 中标金额 the rate") == ["курс", "евро", "中标", "标金", "金额", "rate"]
+
+    # adopt: the lab's vectors become the app's index for that model, beside the built-in one
+    monkeypatch.setattr(config, "EMBED_MODEL", lab_ml.EMBED_MODEL)
+    monkeypatch.setattr(embedder, "_model", _FakeEncoder())
+    monkeypatch.setattr(embedder, "KEYWORD_INDEX_PATH", env.root / "kw_new_model.sqlite")
+    monkeypatch.setattr(embedder, "_get_collection", getattr(embedder._get_collection, "__wrapped__", embedder._get_collection))
+    assert embedder.collection_name().endswith("__bge-m3")
+    lab_ml.adopt(s)
+    assert embedder._get_collection().count() == lab_ml._db(s).execute("select count(*) from p").fetchone()[0]
+    hits = embedder.search_multi(["grind size"], keyword_queries=["grind size"], n_results=5)
+    assert hits and all(h["text"] for h in hits)
+    assert baseline_v1._collection().count() == embedder._get_collection().count()  # the old index is untouched
+    lab_ml.verify(s, env.client, n_answers=3)
+    out = capsys.readouterr().out
+    assert "all passages shown" in out and "answers correct:" in out
 
 
 def test_text_repair():
@@ -284,7 +305,7 @@ def test_eval_sends_the_same_request_as_the_app(env, monkeypatch):
 
     app_fake = FakeModel()
     monkeypatch.setattr(chat.anthropic, "Anthropic", lambda **kw: app_fake)
-    monkeypatch.setattr(chat.query_rewriter, "rewrite", lambda q, history=None: row["queries"])
+    monkeypatch.setattr(chat.query_rewriter, "plan", lambda q, history=None: row["queries"])
     chat.ask(case["question"])
     sent = app_fake.calls[-1]
     assert sent["system"] == trace[0]["content"] == chat._SYSTEM

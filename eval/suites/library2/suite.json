@@ -1,0 +1,46 @@
+{
+  "description": "Fresh held-out questions for the rebuilt search, on the same frozen copy of the author's private library as suite `library` (34,346 documents, 148,727 passages). Every question of `library` was used to diagnose and tune the rebuild, so none of them can test it. This suite draws new documents with a new seed, excludes every document `library` kept a question from, and puts all of its questions in the sealed split. Strata sizes mirror the `library` test split so the two results can be read side by side. The index and the questions stay private; this file, the seal, and the results are public.",
+  "seed": 20261205,
+  "exclude_suites": ["library"],
+  "audience": {
+    "library": "open-source intelligence material on conflict, foreign state activity and geopolitical competition: news and long-form reports, think-tank reports, daily briefs, Telegram threads, entity profiles, and the owner's own published analysis",
+    "user": "an OSINT analyst who writes long-form analysis and uses the library to check facts, recall details and find sources"
+  },
+  "models": {
+    "generator": "claude-opus-5-5",
+    "auditor": "claude-opus-5-5",
+    "judge": "claude-opus-5-5",
+    "qrels": "claude-haiku-5-5"
+  },
+  "metadata_aliases": {"topics": "lanes"},
+  "capped_type": "report",
+  "strata": {
+    "own":        {"types": ["article", "analysis"], "n": 11, "allow_legacy_docs": true},
+    "entity":     {"types": ["entity"], "n": 4},
+    "thread":     {"types": ["thread"], "n": 5},
+    "brief":      {"types": ["brief"], "n": 5},
+    "think_tank": {"types": ["think_tank_report"], "n": 4},
+    "report":     {"types": ["report"], "n": 26}
+  },
+  "unanswerable": {
+    "absent_detail": {"n": 6},
+    "false_premise": {"n": 6}
+  },
+  "oversample": 3,
+  "test_fraction": 1.0,
+  "reps": {"dev": 2, "test": 2},
+  "pool_depth": 20,
+  "pool_variants": ["shipped", "baseline_v1", "vector", "bm25"],
+  "calibration_threshold": 0.9,
+  "prereg": {
+    "reps": 2,
+    "confirmatory": [
+      {"name": "H1 answers", "claim": "On the test split, the rebuilt pipeline (`shipped`: multilingual embeddings, repaired text, all-script keyword index, translated queries, keyword-weighted fusion, 20 passages, no source cap) differs from the pipeline as first shipped (`baseline_v1`) in the share of answerable questions answered with every key fact. Paired sign-flip permutation test over questions, two-sided, alpha 0.05. One answer per question per pipeline. Reported whichever way it comes out."},
+      {"name": "H2 retrieval", "claim": "On the test split, `shipped` differs from `baseline_v1` on `support_full`, two runs per question, each with its own query rewrite. Same test, same alpha. Reported whichever way it comes out."},
+      {"name": "E1 answers", "claim": "Share of answerable test questions `shipped` answers with every key fact, as an estimate with a 95% bootstrap interval."},
+      {"name": "E2 unanswerable", "claim": "Share of in-domain unanswerable test questions where `shipped` flags the gap or declines, as an estimate with a 95% interval, beside the same figure for `baseline_v1`. More passages give a model more chances to answer anyway, so a drop here would be a regression and is reported as one."},
+      {"name": "E3 grounding", "claim": "Share of factual claims in `shipped` answers that a retrieved passage states, as an estimate. Graded for `shipped` only."}
+    ],
+    "not_run": "No oracle or closed-book control on this suite (both were measured on `library`: 100% and 0%), no judge self-test (the grader is unchanged since it passed on `library`), and one answer per question, to stay inside the budget. Ablations (`top8`, `vector`, `bm25`, `no_translation`, `balanced`) are retrieval-only and exploratory."
+  }
+}

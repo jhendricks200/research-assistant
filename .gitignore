@@ -37,5 +37,5 @@ eval/suites/*/work/
 eval/suites/*/runs/
 eval/suites/*/spend.jsonl
 # The private library's questions and relevance judgments quote the library itself.
-eval/suites/library/cases.jsonl
-eval/suites/library/qrels.jsonl
+eval/suites/library*/cases.jsonl
+eval/suites/library*/qrels.jsonl

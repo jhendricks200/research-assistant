@@ -1,5 +1,6 @@
 """
-Retrieval lab: free, offline analysis of why retrieval misses and what would fix it.
+Retrieval lab: free, offline analysis of why the first pipeline's retrieval missed.
+It studies the pipeline frozen in baseline_v1.py; lab_ml.py prototypes its replacement.
 
     python -m eval.harness.lab <suite> deep        deep candidate lists for every query (no API calls)
     python -m eval.harness.lab <suite> diagnose    where the evidence sits for each missed question
@@ -25,6 +26,7 @@ import sys
 from collections import defaultdict
 from statistics import mean
 
+from . import baseline_v1
 from . import qrels as qrels_mod
 from .suite import Suite, app, read_jsonl, write_jsonl
 
@@ -45,9 +47,10 @@ def _queries(suite: Suite) -> dict:
 
 
 def deep(suite: Suite, depth: int = DEPTH) -> None:
-    a = app()
-    coll = a.embedder._get_collection()
-    conn = a.embedder._kw_connect(readonly=True)
+    import sqlite3
+    app()  # loads the app's configuration
+    coll = baseline_v1._collection()
+    conn = sqlite3.connect(f"file:{baseline_v1._kw_path()}?mode=ro", uri=True, timeout=10)
     cases = [c for c in suite.cases("all") if c["kind"] == "answerable"]
     wanted = {c["question"] for c in cases}
     for qs in _queries(suite).values():
@@ -65,10 +68,11 @@ def deep(suite: Suite, depth: int = DEPTH) -> None:
             vec = [[pid, round(dist, 5)] for pid, dist in zip(got["ids"][j], got["distances"][j])]
             for pid, m in zip(got["ids"][j], got["metadatas"][j]):
                 meta.setdefault(pid, [m.get("source", ""), m.get("source_type", "")])
-            kw = a.embedder._kw_search(conn, q, depth)
+            kw = baseline_v1._kw_search(conn, q, depth)
             need = [pid for pid in kw if pid not in meta]
             if need:
-                for pid, (_, m) in a.embedder._metas_for(coll, need, {}).items():
+                more = coll.get(ids=need, include=["metadatas"])
+                for pid, m in zip(more["ids"], more["metadatas"]):
                     meta[pid] = [m.get("source", ""), m.get("source_type", "")]
             rows.append({"query": q, "vec": vec, "kw": [pid for pid in kw if pid in meta]})
         print(f"deep: {min(i + 16, len(todo))} of {len(todo)} queries", flush=True)
@@ -100,7 +104,7 @@ class Lab:
         self.meta = json.loads((_lab(suite) / "meta.json").read_text())
         self.rw = _queries(suite)
         self.qrels = qrels_mod.load(suite)
-        self.own = app().embedder.OWN_TYPES
+        self.own = baseline_v1.OWN_TYPES
         self.capped = suite.cfg.get("capped_type", "report")
 
     def queries(self, key, mode: str) -> list[str]:
@@ -174,13 +178,16 @@ def diagnose(suite: Suite) -> None:
     lab = Lab(suite)
     # 1. Does the replay reproduce the saved shipped runs? If not, nothing below can be trusted.
     same = total = 0
+    # Suites run before the rebuild saved the first pipeline's results under "shipped".
+    name = "baseline_v1" if (suite.dir / "runs" / "baseline_v1").exists() else "shipped"
     for split in ("dev", "test"):
-        for row in read_jsonl(suite.run_dir("shipped", split) / "retrieval.jsonl"):
+        for row in read_jsonl(suite.run_dir(name, split) / "retrieval.jsonl"):
             key = (row["id"], row["rep"])
             if key in lab.rw:
                 total += 1
                 same += [p["id"] for p in row["passages"]] == lab.rank(key, **SHIPPED)
-    print(f"replay check: {same} of {total} shipped retrievals reproduced exactly\n")
+    print(f"replay check: {same} of {total} shipped retrievals reproduced exactly "
+          "(the vector index is approximate, so a deeper query can reorder near-ties)\n")
 
     # 2. How deep is the evidence? Each retriever alone, no caps, as the cut-off grows.
     print("cover by cut-off (all answerable questions; cover is a lower bound, holes = unjudged share)")

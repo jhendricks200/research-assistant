@@ -10,8 +10,10 @@ of it is moved into the app.
     python -m eval.harness.lab_ml <suite> deep2      deep candidate lists for every query from both new indexes
     python -m eval.harness.lab_ml <suite> rerank     cross-encoder scores for the fused candidate pool (local)
     python -m eval.harness.lab_ml <suite> sim2       replay fusion settings; free
+    python -m eval.harness.lab_ml <suite> adopt      write the app's index for EMBED_MODEL from the vectors above
+    python -m eval.harness.lab_ml <suite> verify --budget N [--n K]   the practice questions through the app itself (paid, cents)
 
-Only `rewrite2` calls a paid API. Everything else runs on this machine.
+Only `rewrite2` and `verify` call a paid API. Everything else runs on this machine.
 Like `lab`, this reads both splits and is a tuning tool, never a held-out result.
 """
 from __future__ import annotations
@@ -99,18 +101,9 @@ def census(suite: Suite) -> None:
 
 # ── keyword index over every script ───────────────────────────────────────
 
-_CJK = re.compile("[⺀-鿿가-힯豈-﫿]+")
-_STOP = None
-
-
 def cjk_expand(text: str) -> str:
-    """Chinese, Japanese and Korean are written without spaces. Indexing overlapping pairs of
-    characters gives the keyword index something to match without a word segmenter."""
-    def sub(m: re.Match) -> str:
-        run = m.group(0)
-        grams = [run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)]
-        return " " + " ".join(grams) + " "
-    return _CJK.sub(sub, text)
+    import textfix
+    return textfix.cjk_expand(text)
 
 
 def kw_build(suite: Suite) -> None:
@@ -131,17 +124,7 @@ def kw_build(suite: Suite) -> None:
 
 
 def kw_tokens(query: str) -> list[str]:
-    global _STOP
-    if _STOP is None:
-        _STOP = app().embedder._KW_STOP
-    toks = []
-    for t in re.findall(r"[^\W_]+", cjk_expand(query).lower()):
-        if t.isascii():
-            if len(t) >= 3 and t not in _STOP:
-                toks.append(t)
-        elif len(t) >= 2:
-            toks.append(t)
-    return list(dict.fromkeys(toks))
+    return app().embedder.kw_tokens(query)
 
 
 def kw_search(conn: sqlite3.Connection, query: str, n: int) -> list[int]:
@@ -228,44 +211,19 @@ def embed(suite: Suite, batch: int = 32, chunk: int = 512) -> None:
     print("embeddings complete")
 
 
-# ── query rewrites with translations (prototype of the app's next rewriter) ───────────
+# ── query rewrites with translations ──────────────────────────────────────
 
-REWRITE2_SYSTEM = """\
-You turn a research question into search queries for a private document library.
-
-The library is multilingual. Alongside English material it holds original-language sources, \
-for example Russian, Ukrainian, Chinese, Persian and Arabic news and official notices. \
-Passages are found by meaning and by exact keywords, and a keyword only matches text \
-written in the same language and script.
-
-Return:
-- standalone: the question rewritten so it makes sense without any earlier conversation.
-- variations: two alternate phrasings that would retrieve different but related passages. \
-Expand acronyms, swap synonyms, and name the people, organisations and places involved.
-- translations: for each language that original sources about this question's subject are \
-likely to be written in (the language of the country, organisation or people the question \
-is about), the standalone question translated into that language. Write it the way a native \
-speaker would search: native script, and the usual native spelling of every name. \
-Give at most three, most likely first. Return an empty list when the sources would be in English.
-
-Keep each query under 30 words."""
-
-REWRITE2_SCHEMA = {
-    "type": "object", "additionalProperties": False, "required": ["standalone", "variations", "translations"],
-    "properties": {
-        "standalone": {"type": "string"},
-        "variations": {"type": "array", "items": {"type": "string"}},
-        "translations": {"type": "array", "items": {
-            "type": "object", "additionalProperties": False, "required": ["language", "query"],
-            "properties": {"language": {"type": "string"}, "query": {"type": "string"}}}},
-    },
-}
+def _rewriter_prompt() -> tuple[str, dict]:
+    """The prompt and schema prototyped here became the app's rewriter; read them from there."""
+    qr = app().query_rewriter
+    return qr._SYSTEM, qr._SCHEMA
 
 
 def rewrite2(suite: Suite, client, reps: int = 1, workers: int = 6) -> None:
     from .build import pmap
     from .llm import ask_json
     cfg = app().config
+    system, schema = _rewriter_prompt()
     path = _lab(suite) / "rewrites2.jsonl"
     have = {(r["id"], r["rep"]) for r in read_jsonl(path)}
     cases = [c for c in suite.cases("all") if c["kind"] == "answerable"]
@@ -273,8 +231,8 @@ def rewrite2(suite: Suite, client, reps: int = 1, workers: int = 6) -> None:
 
     def one(item):
         c, _ = item
-        data, _ = ask_json(client, "lab:rewrite2", cfg.AUTOTAG_MODEL, REWRITE2_SYSTEM,
-                           f"Current question: {c['question']}", REWRITE2_SCHEMA, effort=None, max_tokens=1200,
+        data, _ = ask_json(client, "lab:rewrite2", cfg.AUTOTAG_MODEL, system,
+                           f"Current question: {c['question']}", schema, effort=None, max_tokens=1200,
                            thinking={"type": "disabled"})
         return data
 
@@ -431,6 +389,115 @@ def rerank(suite: Suite, batch: int = 16) -> None:
         print(f"rerank: {done} of {len(pairs)}  {done / (time.time() - t0):.0f} pairs/s", flush=True)
 
 
+def adopt(suite: Suite, batch: int = 2000) -> None:
+    """Write the app's index for EMBED_MODEL from the corpus copy and the vectors `embed`
+    already computed, so the library is not embedded a second time. Equivalent to
+    `python main.py reindex`, which a library without this lab's files would run instead."""
+    import chromadb
+    import numpy as np
+    a = app()
+    emb_mod, cfg = a.embedder, a.config
+    if emb_mod.builtin() or cfg.EMBED_MODEL != EMBED_MODEL:
+        raise SystemExit(f"set EMBED_MODEL={EMBED_MODEL} in the environment first (it is {cfg.EMBED_MODEL or 'unset'})")
+    conn = _db(suite)
+    total = conn.execute("select count(*) from p").fetchone()[0]
+    vectors = np.load(_lab(suite) / "emb.f16.npy", mmap_mode="r")
+    assert vectors.shape[0] == total, "embeddings and corpus copy differ in length; run embed to the end"
+    src = chromadb.PersistentClient(path=cfg.CHROMA_PATH).get_collection(name=cfg.COLLECTION_NAME)
+    dst = emb_mod._get_collection()
+
+    # The app must embed a passage the way the lab did, or the stored vectors would not match
+    # the queries. Check a sample before writing anything.
+    probe = conn.execute("select n, id, title, text from p where n % 4999 = 1 limit 16").fetchall()
+    metas = {i: m for i, m in zip(*(lambda g: (g["ids"], g["metadatas"]))(src.get(ids=[r[1] for r in probe], include=["metadatas"])))}
+    fresh = np.asarray(emb_mod.embed_texts([emb_mod._embed_text(text, {**metas[pid], "title": title})
+                                            for _, pid, title, text in probe]), dtype="float32")
+    stored = np.asarray(vectors[[r[0] - 1 for r in probe]], dtype="float32")
+    worst = float((fresh * stored).sum(axis=1).min())
+    print(f"app embedding vs stored vectors on {len(probe)} passages: min cosine {worst:.4f}", flush=True)
+    if worst < 0.99:
+        raise SystemExit("the app embeds passages differently from the lab; refusing to adopt these vectors")
+
+    added = 0
+    for lo in range(1, total + 1, batch):
+        rows = conn.execute("select n, id, title, text from p where n >= ? and n < ? order by n", (lo, lo + batch)).fetchall()
+        ids = [r[1] for r in rows]
+        have = set(dst.get(ids=ids, include=[])["ids"])
+        got = src.get(ids=ids, include=["metadatas"])
+        metas = dict(zip(got["ids"], got["metadatas"]))
+        keep = [r for r in rows if r[1] not in have and r[1] in metas]
+        if keep:
+            dst.add(ids=[r[1] for r in keep], documents=[r[3] for r in keep],
+                    metadatas=[{**metas[r[1]], **({"title": r[2]} if r[2] else {})} for r in keep],
+                    embeddings=np.asarray(vectors[[r[0] - 1 for r in keep]], dtype="float32").tolist())
+            added += len(keep)
+        print(f"adopt: {min(lo + batch - 1, total)} of {total}", flush=True)
+    print(f"added {added} passages to `{emb_mod.collection_name()}` ({dst.count()} total); building the keyword index", flush=True)
+    print(f"keyword index: {emb_mod.build_keyword_index()} passages at {emb_mod.KEYWORD_INDEX_PATH.name}")
+
+
+def verify(suite: Suite, client, n_answers: int = 0) -> None:
+    """Run the practice questions through the app itself, not the replay: the app's rewriter,
+    `chat.retrieve` with its defaults, and the index it is configured to read. If the numbers
+    here fall short of `sim2`, the port into the app lost something. With --n, a few answers
+    are also generated and graded, mostly on questions whose evidence is not in English."""
+    from . import answer as answer_mod
+    from . import judge as judge_mod
+    a = app()
+    a.query_rewriter._client = client
+    emb = a.embedder
+    print(f"index `{emb.collection_name()}` ({emb._get_collection().count()} passages), model "
+          f"{a.config.EMBED_MODEL or 'built-in'}, {a.config.N_PASSAGES} passages, keyword weight "
+          f"{a.config.KEYWORD_WEIGHT}, cap {emb.REPORT_CAP}, boost {emb.OWN_BOOST}, keyword index "
+          f"{emb.KEYWORD_INDEX_PATH.name} ({'present' if emb.KEYWORD_INDEX_PATH.exists() else 'MISSING'})", flush=True)
+    cases = {c["id"]: c for c in suite.cases("all") if c["kind"] == "answerable"}
+    path = _lab(suite) / "verify.jsonl"
+    rows = {r["id"]: r for r in read_jsonl(path)}
+    for cid, c in sorted(cases.items()):
+        if cid in rows:
+            continue
+        client.stage("lab:verify-plan")
+        plan = a.query_rewriter.plan(c["question"])
+        if client.last_error is not None:
+            raise client.last_error
+        _, results = a.chat.retrieve(c["question"], queries=plan)
+        rows[cid] = {"id": cid, "plan": plan, "passages": [
+            {"id": r["id"], "text": r["text"], "metadata": r["metadata"], "distance": r.get("distance", 1.0)}
+            for r in suite.apply_aliases(results)]}
+        append_jsonl(path, rows[cid])
+        if len(rows) % 10 == 0:
+            print(f"verify: {len(rows)} of {len(cases)}", flush=True)
+    qrels = qrels_mod.load(suite)
+    lab = Lab2(suite)
+    for label, cut in (("all passages shown", None), ("first 8", 8)):
+        by = defaultdict(list)
+        for cid, row in rows.items():
+            ids = [p["id"] for p in row["passages"]][:cut]
+            by[lab.group[cid]].append(cover_of(cases[cid], qrels, ids))
+        allv = [v for vs in by.values() for v in vs]
+        print(f"{label:20} cover {mean(v[0] for v in allv):.3f}  hit {mean(v[1] for v in allv):.3f}   "
+              + "  ".join(f"{g} {mean(v[0] for v in vs):.3f} (n={len(vs)})" for g, vs in sorted(by.items())))
+    missed = [cid for cid, row in sorted(rows.items())
+              if cover_of(cases[cid], qrels, [p["id"] for p in row["passages"]])[0] < 1.0]
+    print("not covered:", missed or "none")
+    print("mean passages shown:", round(mean(len(r["passages"]) for r in rows.values()), 1),
+          " translations per question:", round(mean(len(r["plan"].get("translations", [])) for r in rows.values()), 2))
+    if not n_answers:
+        return
+    foreign = [cid for cid in sorted(rows) if lab.group[cid] == "foreign"]
+    english = [cid for cid in sorted(rows) if lab.group[cid] == "english"]
+    picked = foreign[: (2 * n_answers + 2) // 3] + english[: n_answers // 3]
+    right = 0
+    for cid in picked:
+        c = cases[cid]
+        ans = answer_mod._answer_one(suite, client, "lab_verify", c, 0, rows[cid]["passages"])
+        verdict = judge_mod.judge_facts(suite, client, c, ans["answer"])
+        right += verdict["correct"] == 1.0
+        print(f"  {cid:24} {lab.group[cid]:8} correct={verdict['correct']} per_fact={verdict['per_fact']} "
+              f"status={ans['status']} input_tokens={ans['usage'].get('input_tokens')} cost=${ans['cost_usd']:.3f}", flush=True)
+    print(f"answers correct: {right} of {len(picked)}; suite spend ${client.ledger.total():.2f}")
+
+
 def _fmt(cfg: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in cfg.items())
 
@@ -525,22 +592,24 @@ def main(argv=None) -> None:
     p = argparse.ArgumentParser(prog="python -m eval.harness.lab_ml", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("suite")
-    p.add_argument("command", choices=["dump", "census", "kwbuild", "embed", "rewrite2", "deep2", "rerank", "sim2"])
+    p.add_argument("command", choices=["dump", "census", "kwbuild", "embed", "rewrite2", "deep2", "rerank", "sim2",
+                                       "adopt", "verify"])
+    p.add_argument("--n", type=int, default=0)
     p.add_argument("--budget", type=float, default=None)
     p.add_argument("--reps", type=int, default=1)
     a = p.parse_args(argv)
     suite = Suite(a.suite)
-    if a.command == "rewrite2":
+    if a.command in ("rewrite2", "verify"):
         from .llm import Ledger, make_client
         from .suite import budget_cap
         cap = a.budget if a.budget is not None else budget_cap()
         if cap <= 0:
-            raise SystemExit("`rewrite2` calls the API. Give a spend cap first: --budget DOLLARS")
+            raise SystemExit(f"`{a.command}` calls the API. Give a spend cap first: --budget DOLLARS")
         client = make_client(Ledger(suite.dir / "spend.jsonl", cap), app().config.ANTHROPIC_API_KEY)
         print(f"spend so far ${client.ledger.total():.2f} of cap ${client.ledger.cap_usd:.2f}")
-        return rewrite2(suite, client, a.reps)
+        return rewrite2(suite, client, a.reps) if a.command == "rewrite2" else verify(suite, client, a.n)
     {"dump": dump, "census": census, "kwbuild": kw_build, "embed": embed, "deep2": deep2, "rerank": rerank,
-     "sim2": sim2}[a.command](suite)
+     "sim2": sim2, "adopt": adopt}[a.command](suite)
 
 
 if __name__ == "__main__":

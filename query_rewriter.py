@@ -1,22 +1,24 @@
 """
-query_rewriter.py - Turn a raw user question into retrieval-optimized queries.
+query_rewriter.py - Turn a raw user question into retrieval queries.
 
-MiniLM-L6 (the embedder backing ChromaDB) is a weak, shallow encoder: it often
-misses when the user's vocabulary doesn't match the corpus ("LLM" vs "language
-model", "what about it?" vs the named thing it refers to). This module uses Claude
-Haiku to produce:
+One Haiku call produces:
 
-  1. A standalone version of the question (pronouns/anaphora resolved from
-     conversation history).
-  2. Two alternate phrasings that expand acronyms, swap synonyms, and surface
-     named entities - giving multi-query retrieval a chance to hit chunks the
-     raw question would have missed.
+  1. A standalone version of the question (pronouns and references resolved from the
+     conversation so far).
+  2. Two alternate phrasings that expand acronyms, swap synonyms and name the people,
+     organisations and places involved, so retrieval can reach passages the raw wording
+     would miss.
+  3. Translations of the question into the languages its sources are likely written in.
+     A library of open-source reporting holds Russian, Ukrainian, Chinese or Persian
+     originals next to English coverage, and a keyword only matches text in its own
+     language. An English question about a Russian ministry is therefore also asked in
+     Russian.
 
-Returned as a list of 3 query strings, passed downstream to
-`embedder.search_multi()` for RRF fusion.
+`plan()` returns which of these go to the vector index and which to the keyword index;
+`embedder.search_multi()` fuses the results.
 
-Failure mode: if the Haiku call fails for any reason we fall back to
-`[original_question]` so chat always makes progress.
+Failure mode: if the Haiku call fails for any reason the plan falls back to the question
+as typed, so chat always makes progress.
 """
 
 import json
@@ -32,34 +34,40 @@ logger = logging.getLogger(__name__)
 _client: anthropic.Anthropic | None = None
 
 _MAX_HISTORY_CHARS = 2000  # truncate long histories before sending to Haiku
+
 _N_VARIATIONS = 3          # standalone + 2 alternates
+_N_TRANSLATIONS = 3
 
 _SYSTEM = """\
-You rewrite research questions into retrieval queries for a vector database \
-of documents, notes and reference material.
+You turn a research question into search queries for a private document library.
 
-Given a user question (and optionally recent conversation history), return a \
-JSON object with this exact shape:
+The library is multilingual. Alongside English material it holds original-language sources, \
+for example Russian, Ukrainian, Chinese, Persian and Arabic news and official notices. \
+Passages are found by meaning and by exact keywords, and a keyword only matches text \
+written in the same language and script.
 
-{
-  "standalone": "<the question rewritten so it makes sense without history \
-- resolve pronouns, fill in referents>",
-  "variations": [
-    "<alternate phrasing #1 - expand acronyms, swap synonyms>",
-    "<alternate phrasing #2 - surface named entities / proper nouns>"
-  ]
+Return:
+- standalone: the question rewritten so it makes sense without any earlier conversation.
+- variations: two alternate phrasings that would retrieve different but related passages. \
+Expand acronyms, swap synonyms, and name the people, organisations and places involved.
+- translations: for each language that original sources about this question's subject are \
+likely to be written in (the language of the country, organisation or people the question \
+is about), the standalone question translated into that language. Write it the way a native \
+speaker would search: native script, and the usual native spelling of every name. \
+Give at most three, most likely first. Return an empty list when the sources would be in English.
+
+Keep each query under 30 words."""
+
+_SCHEMA = {
+    "type": "object", "additionalProperties": False, "required": ["standalone", "variations", "translations"],
+    "properties": {
+        "standalone": {"type": "string"},
+        "variations": {"type": "array", "items": {"type": "string"}},
+        "translations": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["language", "query"],
+            "properties": {"language": {"type": "string"}, "query": {"type": "string"}}}},
+    },
 }
-
-Rules:
-- standalone MUST be a complete question, answerable without seeing prior turns.
-- Each variation should retrieve DIFFERENT but related chunks - vary the \
-vocabulary, not just word order.
-- Expand well-known acronyms (RAG → retrieval-augmented generation; \
-BM25 → keyword ranking).
-- If the question uses an informal or shortened name for something, include \
-the full name in at least one variation.
-- Keep each query under 25 words.
-- Return ONLY valid JSON. No markdown fences, no explanation."""
 
 
 def _get_client() -> anthropic.Anthropic:
@@ -108,21 +116,33 @@ def _extract_json(text: str) -> dict | None:
         return None
 
 
-def rewrite(
-    question: str,
-    history: list[dict] | None = None,
-) -> list[str]:
+def _dedupe(queries: list[str]) -> list[str]:
+    seen, out = set(), []
+    for q in queries:
+        q = (q or "").strip() if isinstance(q, str) else ""
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            out.append(q)
+    return out
+
+
+def plan(question: str, history: list[dict] | None = None) -> dict:
     """
-    Return a list of retrieval queries for the given question.
+    The retrieval queries for a question, as {"dense": [...], "keyword": [...], "translations": [...]}.
 
-    The first entry is always a standalone version of the user's question.
-    Additional entries are alternate phrasings to improve recall.
+    dense    every phrasing: standalone, variations, translations, and the question as typed.
+             Vector search gains from each of them.
+    keyword  the question as typed plus its translations. Paraphrases add words the author
+             never used, which only dilutes an exact-match index. In a follow-up turn the
+             standalone version is included too, because "what about it?" has no keywords.
+    translations  the translated queries on their own, for display and for the evaluation.
 
-    If the Haiku call fails or returns malformed JSON, returns `[question]`.
+    If the Haiku call fails or returns something unusable, both lists are just the question.
     """
     question = question.strip()
     if not question:
-        return []
+        return {"dense": [], "keyword": [], "translations": []}
+    fallback = {"dense": [question], "keyword": [question], "translations": []}
 
     user_content_parts = []
     transcript = _format_history(history)
@@ -134,45 +154,36 @@ def rewrite(
     try:
         response = _get_client().messages.create(
             model=config.AUTOTAG_MODEL,
-            max_tokens=400,
+            max_tokens=1200,
             system=_SYSTEM,
             messages=[{"role": "user", "content": user_content}],
+            output_config={"format": {"type": "json_schema", "schema": _SCHEMA}},
             **config.HAIKU_PARAMS,
         )
         raw = config.text_of(response)
     except Exception as exc:
         logger.warning("Query rewrite failed: %s - falling back to raw question", exc)
-        return [question]
+        return fallback
 
     data = _extract_json(raw)
     if not data or not isinstance(data, dict):
         logger.warning("Query rewrite returned unparseable JSON: %r", raw[:200])
-        return [question]
+        return fallback
 
-    queries: list[str] = []
     standalone = (data.get("standalone") or "").strip()
-    if standalone:
-        queries.append(standalone)
+    phrasings = _dedupe([standalone] + list(data.get("variations") or []))[:_N_VARIATIONS]
+    translations = []
+    if config.QUERY_TRANSLATIONS:
+        translations = _dedupe([t.get("query") for t in data.get("translations") or []
+                                if isinstance(t, dict)])[:_N_TRANSLATIONS]
 
-    for var in data.get("variations") or []:
-        if isinstance(var, str) and var.strip():
-            queries.append(var.strip())
+    # The question as typed always takes part, so the user's exact wording is never lost.
+    dense = _dedupe(phrasings + translations + [question])
+    keyword = _dedupe([question] + ([standalone] if transcript else []) + translations)
+    return {"dense": dense or [question], "keyword": keyword or [question], "translations": translations}
 
-    # Dedupe case-insensitively, preserve order, cap at _N_VARIATIONS
-    seen: set[str] = set()
-    deduped: list[str] = []
-    for q in queries:
-        key = q.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        deduped.append(q)
-        if len(deduped) >= _N_VARIATIONS:
-            break
 
-    # Always include the original question as a safety net so we never lose
-    # the user's exact phrasing - caller will dedupe at the fusion layer.
-    if question.lower() not in seen:
-        deduped.append(question)
-
-    return deduped or [question]
+def rewrite(question: str, history: list[dict] | None = None) -> list[str]:
+    """Every retrieval query for the question, as a flat list. Kept for callers that only
+    need the phrasings; `plan()` also says which of them suit keyword search."""
+    return plan(question, history)["dense"]

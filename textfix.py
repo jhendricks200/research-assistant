@@ -88,6 +88,20 @@ def repair(text: str) -> str:
     return repair_info(text)[0]
 
 
+_CJK = re.compile("[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff]+")
+
+
+def cjk_expand(text: str) -> str:
+    """Chinese, Japanese and Korean are written without spaces. Rewriting each run as its
+    overlapping pairs of characters gives a keyword index something to match without a word
+    segmenter. Applied to both the indexed text and the query."""
+    def sub(m: re.Match) -> str:
+        run = m.group(0)
+        grams = [run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)]
+        return " " + " ".join(grams) + " "
+    return _CJK.sub(sub, text)
+
+
 def script_of(text: str) -> str:
     """Dominant writing system of a text: latin, cyrillic, cjk, arabic, other or none."""
     counts = {"latin": 0, "cyrillic": 0, "cjk": 0, "arabic": 0, "other": 0}

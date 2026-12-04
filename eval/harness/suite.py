@@ -164,6 +164,7 @@ def _share_collection(embedder) -> None:
             return cache["c"]
 
     shared._shared = True
+    shared.__wrapped__ = original
     embedder._get_collection = shared
 
 
@@ -176,7 +177,8 @@ def corpus_fingerprint() -> dict:
         ids.extend(coll.get(limit=5000, offset=off, include=[])["ids"])
     digest = hashlib.sha256("\n".join(sorted(ids)).encode()).hexdigest()
     cfg = app().config
-    return {"collection": cfg.COLLECTION_NAME, "passages": total, "ids_sha256": digest,
+    return {"collection": emb.collection_name(), "embed_model": cfg.EMBED_MODEL or "all-MiniLM-L6-v2 (built-in)",
+            "passages": total, "ids_sha256": digest,
             "keyword_index": emb.KEYWORD_INDEX_PATH.exists(),
             "chunk_size_tokens": cfg.CHUNK_SIZE_TOKENS, "contextual_chunks": cfg.CONTEXTUAL_CHUNKS}
 

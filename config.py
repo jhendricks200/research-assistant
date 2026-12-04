@@ -59,10 +59,35 @@ CHUNK_SIZE_TOKENS = int(os.environ.get("CHUNK_SIZE_TOKENS", "300"))
 
 AUTOTAG_FIELDS = {"topics", "tags", "entities", "status", "source_type"}
 
-# ── Source balancing (see README, "Results") ──────────────────────────────
-# One very large source type can crowd every other type out of the passages the
-# model sees. Cap it, and give a small boost to the types you care most about.
+# ── Search (see README, "How search works" and "Results") ─────────────────
+
+# Which model turns text into vectors.
+#   ""  (default)   Chroma's built-in all-MiniLM-L6-v2: small, no extra install, English only.
+#   BAAI/bge-m3     Multilingual. Use it when the library holds sources in other languages:
+#                   an English question then finds a Russian or Chinese passage. Needs
+#                   `pip install -r requirements-multilingual.txt` and `python main.py reindex`.
+# Any sentence-transformers model name works. Each model keeps its own index, so switching
+# back and forth never mixes vectors.
+EMBED_MODEL = os.environ.get("EMBED_MODEL", "").strip()
+if EMBED_MODEL in ("default", "all-MiniLM-L6-v2"):
+    EMBED_MODEL = ""
+
+# Passages handed to the model per question. The evaluation found the evidence in the top 20
+# far more often than in the top 8, and the answers stayed grounded.
+N_PASSAGES = int(os.environ.get("N_PASSAGES", "20"))
+
+# Weight of a keyword-search list against a vector-search list when the two are fused.
+KEYWORD_WEIGHT = float(os.environ.get("KEYWORD_WEIGHT", "3"))
+
+# The query rewriter also translates the question into the languages its sources are likely
+# written in, so keyword search can match them. Costs nothing extra: same single Haiku call.
+QUERY_TRANSLATIONS = os.environ.get("QUERY_TRANSLATIONS", "true").strip().lower() in ("1", "true", "yes", "on")
+
+# Source balancing: cap one dominant source type and boost the types you care most about.
+# Off by default. On the full-library evaluation the cap removed the passage that held the
+# answer more often than it made room for a better one. Set CAPPED_SOURCE_MAX to a positive
+# number to turn it back on.
 CAPPED_SOURCE_TYPE = os.environ.get("CAPPED_SOURCE_TYPE", "report")
-CAPPED_SOURCE_MAX = int(os.environ.get("CAPPED_SOURCE_MAX", "3"))
+CAPPED_SOURCE_MAX = int(os.environ.get("CAPPED_SOURCE_MAX", "0"))
 BOOSTED_SOURCE_TYPES = set(filter(None, os.environ.get("BOOSTED_SOURCE_TYPES", "article,analysis").split(",")))
-BOOST_FACTOR = float(os.environ.get("BOOST_FACTOR", "1.5"))
+BOOST_FACTOR = float(os.environ.get("BOOST_FACTOR", "1.0"))

@@ -2,11 +2,12 @@
 RAG chat interface over the document library.
 
 Retrieval pipeline:
-  1. query_rewriter.rewrite() - Haiku turns the user's question into a standalone
-     version plus alternate phrasings (expanded acronyms, synonym swaps, entity
-     surfacing). Resolves pronouns/anaphora from conversation history.
-  2. embedder.search_multi() - runs every rewritten query, fuses results via
-     reciprocal rank fusion, drops low-similarity noise (sim < 0.2).
+  1. query_rewriter.plan() - Haiku turns the user's question into a standalone
+     version, alternate phrasings (expanded acronyms, synonym swaps, named
+     entities) and translations into the languages its sources are written in.
+     Resolves pronouns/anaphora from conversation history.
+  2. embedder.search_multi() - runs the queries against the vector index and the
+     keyword index, and fuses the ranked lists via reciprocal rank fusion.
   3. Sonnet generates the answer with a relaxed grounding prompt: answer what
      the context supports, flag gaps explicitly, only refuse when context is
      completely unrelated.
@@ -65,23 +66,27 @@ def _build_context(results: list[dict]) -> str:
 def retrieve(
     question: str,
     history: list[dict] | None = None,
-    n_results: int = 8,
+    n_results: int | None = None,
     filters: dict | None = None,
-    queries: list[str] | None = None,
+    queries: dict | list[str] | None = None,
     **search_overrides,
 ) -> tuple[list[str], list[dict]]:
     """
-    Steps 1 and 2 of the pipeline: rewrite the question, then fused retrieval.
+    Steps 1 and 2 of the pipeline: plan the queries, then fused retrieval.
 
     Returns (queries, results). The evaluation harness calls this same function, passing
-    `queries` to reuse a cached rewrite and `search_overrides` (keyword, report_cap,
-    own_boost) to switch individual retrieval features off.
+    `queries` to reuse a cached plan and `search_overrides` (keyword, vector, report_cap,
+    keyword_weight ...) to switch individual retrieval features off. `queries` is a plan
+    from query_rewriter.plan(), or a plain list that is used for both indexes.
     """
     if queries is None:
-        # Standalone version plus alternate phrasings; history resolves "it" and "that".
-        queries = query_rewriter.rewrite(question, history=history)
-    results = embedder.search_multi(queries, n_results=n_results, filters=filters, **search_overrides)
-    return queries, results
+        # Standalone version, alternate phrasings and translations; history resolves "it" and "that".
+        queries = query_rewriter.plan(question, history=history)
+    if not isinstance(queries, dict):
+        queries = {"dense": list(queries), "keyword": list(queries)}
+    results = embedder.search_multi(queries["dense"], n_results=n_results, filters=filters,
+                                    keyword_queries=queries["keyword"], **search_overrides)
+    return queries["dense"], results
 
 
 def build_user_message(question: str, results: list[dict]) -> str:
@@ -104,7 +109,7 @@ def generate(messages: list[dict], client: anthropic.Anthropic | None = None):
 def ask(
     question: str,
     history: list[dict] | None = None,
-    n_results: int = 8,
+    n_results: int | None = None,
     filters: dict | None = None,
     debug: bool = False,
 ) -> tuple[str, list[dict]]:
@@ -114,7 +119,7 @@ def ask(
     Args:
         question: The user's question.
         history: Conversation history list of {"role", "content"} dicts.
-        n_results: Number of chunks to pass to the LLM after fusion (default 8).
+        n_results: Number of chunks to pass to the LLM after fusion (default config.N_PASSAGES).
         filters: Optional ChromaDB where-filter (e.g. {"status": "published"}).
         debug: If True, print rewritten queries and retrieved chunk scores.
 
