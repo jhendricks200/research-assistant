@@ -25,66 +25,89 @@ echo "EMBED_MODEL=BAAI/bge-m3" >> .env
 .venv/bin/python main.py reindex
 ```
 
-`reindex` copies every passage from the existing index into a new one built with the new model, repairing text on the way, and rebuilds the keyword index beside it. The old index is left in place, so removing the `EMBED_MODEL` line switches back. The model is a 2.3 GB download on first use. On my library (148,727 passages) the embedding pass took about four hours on an Apple M4.
+`reindex` copies every passage from the existing index into a new one built with the new model, repairing text on the way, and rebuilds the keyword index beside it. The old index is left in place, so removing the `EMBED_MODEL` line switches back. The model is a 2.3 GB download on first use and reads up to 512 tokens of each passage, where the built-in model reads 256. On my library (148,727 passages) the embedding pass took about four hours on an Apple M4.
 
 Source balancing from the first version (a cap on how many passages one source type may take, and a score boost for others) is still available through `SOURCE_CAP` and `SOURCE_BOOST`, and is off by default. The evaluation below is why.
 
 ## Results
 
-On 55 held-out questions about my own library, the assistant gave an answer containing every required fact 63% of the time (95% interval 51 to 75). On the 12 questions the library cannot answer it declined or flagged the gap in 92% of runs, and 7 of the 1,151 factual claims in its answers had no supporting passage. The misses are retrieval misses: handed the right passages, the same model answered all 55.
+On 55 held-out questions about my own library, the assistant gave an answer containing every required fact 94% of the time (95% interval 87 to 100). The first version of the search, run on the same questions, managed 69%. On the 12 questions the library cannot answer it declined or flagged the gap on 11, and none of the 461 factual claims in its answers lacked a supporting passage.
 
-These numbers come from a rebuilt evaluation. My first one reported 13 of 13 on a held-out set against 9 of 13 for vector search alone. When I audited it against Anthropic's guidance on evals, that result did not hold up: four questions changing is p = 0.125 on an exact paired test, the grader was substring matching, and the questions were written while reading the source. The new eval fixes each of those, and it did not reproduce the old headline. The method is in [eval/README.md](eval/README.md), the full tables are in [RESULTS.test.md](eval/suites/library/RESULTS.test.md), and the plan fixed before the held-out run is in [prereg.json](eval/suites/library/prereg.json).
+This is the third evaluation of this project, and the first in which a change I made shows a measured benefit:
 
-### How it was measured
+1. **First eval.** It reported 13 of 13 on a held-out set against 9 of 13 for vector search alone. When I audited it against Anthropic's guidance on evals, that did not hold up: four questions changing is p = 0.125 on an exact paired test, the grader was substring matching, and the questions were written while reading the source.
+2. **Rebuilt eval, suite `library`.** 55 sealed questions, a judge that checks each required fact, a plan written down before the run. The assistant answered 63% fully, and the keyword search I had added showed no detectable benefit over vector search alone. Handed the right passages, the same model answered all 55, so every miss was the search's.
+3. **Rebuilt search, suite `library2`.** I diagnosed the misses, rebuilt the search, and tested it on 55 new sealed questions against a frozen copy of the first version. That is the result above.
 
-A model wrote one question for each of 112 documents sampled at random within six strata of the library (my own analysis, entity profiles, Telegram threads, daily briefs, think-tank reports, news reports). Every answer key had to quote the source verbatim, a separate auditor call reviewed every case, and flagged cases were repaired or dropped before any answer was generated. 20 of the 112 are unanswerable on purpose: a real document missing the detail asked for, or a real event with an invented name. 67 questions (55 answerable, 12 not) were sealed as the test split and run once, three runs per question, after the analysis plan was written down. Answers come from Claude Sonnet 5.5 through the app's own code path. Claude Opus 5.5 grades each required fact separately. The whole eval cost $25.92 over 5,202 API calls.
+The method is in [eval/README.md](eval/README.md). Full tables are in [library2/RESULTS.test.md](eval/suites/library2/RESULTS.test.md) and [library/RESULTS.test.md](eval/suites/library/RESULTS.test.md), and the plans fixed before each held-out run are in the `prereg.json` beside them.
 
-### Held-out results
+### What was wrong with the search
 
-| Shipped pipeline, 55 answerable and 12 unanswerable test questions | Result (95% interval) |
-|---|---|
-| Answer conveys every required fact | 63.0% (51 to 75) |
-| Does so on all three runs of a question | 58.2% |
-| The 8 retrieved passages contain every required fact | 61.8% (50 to 74) |
-| Unanswerable question declined or gap flagged | 91.7% (78 to 100) |
-| Answers with no claim the passages fail to state | 96.5% (93 to 99) |
-| Same model given the evidence passages directly | 100% |
-| Same model with no library | 0% |
+I took all 92 answerable questions from suite `library`, which had already been run and reported, and looked for the evidence passage of each among the top 200 candidates of every retriever. No API calls were needed. Two different problems came out.
 
-When the passages lacked a required fact, the answer said the sources did not cover it in 45 of 59 runs and gave an answer anyway in 14.
+**Passages the search could not reach.** For 19 of the 92 questions, every one of them about a news report, the passage holding the answer was written in Russian, Ukrainian or Chinese. The embedding model only understood English, and the keyword index kept only the letters A to Z and digits, so no query in any wording could find those passages. Some were also stored as garbled text, because the source page had been saved in the wrong encoding. A census of the index showed how much of the library this covered: 18% of all passages are in Cyrillic script, 21% of news-report passages are not in Latin script, and 4,114 passages needed their encoding repaired.
 
-### The retrieval change I shipped did not show a benefit
+**Passages the search found and then dropped.** On the English questions the evidence was usually among the candidates and lost in ranking. The cap of 3 news-report passages pushed answers out of a list of 8, an exact keyword match on a name or a date deserved more weight than it got, and 8 passages was too few for a library where the same event appears in many reports.
 
-The one comparison I committed to in advance was the shipped pipeline (vector + keyword + source balancing) against vector search alone, on whether the 8 passages contain every required fact. The difference was +1.8 points (interval -5.5 to +9.7, p = 0.76): 6 questions better, 5 worse, 44 the same. With 55 questions a difference under about 13 points cannot be told from zero, so this is no detectable benefit, where my first eval had claimed a clear one.
+Each fix was chosen on those 92 questions by replaying saved candidate lists under different settings, which costs nothing. With the rebuilt search, the passages shown covered every required fact for 91 of the 92. A number from the questions used for tuning proves nothing, which is why a new suite was needed.
 
-The rest is exploratory, read after the fact, and each needs a fresh held-out set before I act on it:
+### Held-out test of the rebuilt search
 
-| Variant, 55 test questions | Passages contain every required fact | Shipped minus variant, points (p) |
+Suite `library2` has 67 new questions (55 answerable, 12 unanswerable on purpose), written from documents drawn with a new random seed. Every document that suite `library` had used was excluded, the strata are the same sizes as its test split, and all 67 were sealed before any run. The plan named two comparisons in advance, both between the rebuilt search (`shipped`) and a frozen copy of the first version (`baseline_v1`: the old English-only index, the old query rewriter, 8 passages, the source cap and boost switched on).
+
+| 55 answerable and 12 unanswerable test questions | Rebuilt search | First version | Paired difference |
+|---|---|---|---|
+| Answer conveys every required fact | 94.4% (87 to 100) | 69.2% (56 to 81) | +27.5 points (+15.7 to +39.2), p < 0.001. 14 questions better, 0 worse. |
+| Passages shown contain every required fact | 97.3% (93 to 100) | 70.0% (58 to 82) | +27.3 points (+16.4 to +39.1), p < 0.001. 17 questions better, 0 worse. |
+| Declines a question the library can answer | 0% | 10.9% | |
+| Unanswerable question declined or gap flagged | 91.7% (75 to 100), 11 of 12 | 100%, 12 of 12 | One question worse. |
+| Claims in the answers with no supporting passage | 0 of 461 | not graded | |
+| Passages shown to the model | 20 | 7 on average | |
+| Cost of one answer | $0.029 | $0.012 | |
+
+The gain sits where the diagnosis said it would. On questions about news reports the passages held every required fact 98% of the time, up from 46%. The other strata were already at or near their ceiling and each has only 4 to 11 questions.
+
+**One result went the wrong way.** The rebuilt search handled 11 of the 12 unanswerable questions correctly and the first version handled all 12. With 12 questions, one question cannot be told apart from noise, but the plan said in advance that a drop here would be reported as a regression, because showing a model 20 passages gives it more chances to answer anyway than showing it 8. It is one to watch.
+
+### What each change contributes
+
+These comparisons were not named in advance and score retrieval only. Each row switches one thing off in the rebuilt search.
+
+| Variant, 55 test questions | Passages contain every required fact | Rebuilt minus variant, points (p) |
 |---|---|---|
-| Keyword search only | 73.9% | -12.1 (0.007) |
-| Shipped, without the query rewrite | 69.1% | -7.3 (0.12) |
-| Vector + keyword, no source balancing | 67.9% | -6.1 (0.06) |
-| **Shipped** | **61.8%** | |
-| Vector only | 60.0% | +1.8 (0.76) |
-| Vector + source balancing, no keyword | 52.7% | +9.1 (0.010) |
+| **Rebuilt search** | **97.3%** | |
+| Vector search only, on the new multilingual index | 90.0% | +7.3 (0.079) |
+| 8 passages shown, not 20 | 89.1% | +8.2 (0.062) |
+| Keyword search only, on the new all-script index | 87.3% | +10.0 (0.016) |
+| No translated queries | 87.3% | +10.0 (0.030) |
+| Source balancing switched back on | 86.4% | +10.9 (0.016) |
+| First version | 70.0% | +27.3 (< 0.001) |
 
-Three things stand out. Keyword search alone found more than the shipped pipeline. Source balancing, which caps news reports at 3 of the 8 passages, appears to cost recall: on questions about news reports the shipped pipeline found the facts 41% of the time against 51% for vector search, while on my own analysis it found them 100% of the time against 88%. And the Haiku query rewrite did not help. All four think-tank questions failed under every variant.
+No single change carries the result. Each one is worth 7 to 11 points, and the rebuilt search was never worse than a variant on more than one question. With 55 questions, differences this size sit at the edge of what the set can resolve, so I read the table as "all of them help" and no more.
+
+I also tried a cross-encoder reranker (bge-reranker-v2-m3) on the 92 tuning questions. It did not raise coverage and lowered it on the foreign-language questions, so it is not in the pipeline. It was not run on the held-out set.
 
 ### Limits
 
-The judge passed its self-test, and when it graded a sample twice it changed 0 of 22 fact verdicts and 2 of 28 answered-or-declined verdicts. It has not yet been checked against a person's labels; a blind sample of 20 is prepared for that. The questions are model-written, with a median of 31 words and explicit dates and outlets, and on average 39% of a question's content words appear in its source passage. Real questions are shorter and vaguer, which probably flatters keyword search here. Some strata are small (4 or 5 test questions). The results describe one frozen copy of one library.
+The judge passed its self-test on suite `library`, and when it graded a sample twice there it changed 0 of 22 fact verdicts. It has still not been checked against a person's labels; a blind sample of 20 is prepared for that. To stay inside the budget, `library2` ran one answer per question and did not repeat the self-test or the two controls (the same model given the evidence directly, 100% on `library`, and with no library at all, 0%).
 
-### Earlier experiments, not re-run
+One of the rebuilt search's 55 answers was cut off or refused and is counted as not scored, so its 94.4% is 51 of 54. Three of the first version's answers could not be scored, so its 69.2% is 36 of 52, and the paired test uses the 51 questions scored for both.
 
-My first eval also tried a cross-encoder reranker (bge-reranker-base) and a stronger embedding model (bge-base-en-v1.5) on 13 held-out questions. Neither found the right source more often than the shipped pipeline there, so I left them out. Thirteen questions cannot separate those variants, and I have not re-run them on the new set.
+The questions are model-written, with a median of 29 words and explicit dates and outlets, and on average 41% of a question's content words appear in its source passage. Real questions are shorter and vaguer. Some strata are small (4 or 5 questions), and there are only 12 unanswerable questions. The results describe one frozen copy of one library.
 
-The default embedder reads only the first 256 tokens of each passage, and 81% of passages in my library are longer than that. That is why passage size is a setting, and why contextual retrieval (below) is paired with shorter passages.
+Showing 20 passages makes each answer about two and a half times as expensive as showing 8 ($0.029 against $0.012 with Claude Sonnet 5.5). The median answer took 3.3 seconds.
+
+Both suites together cost $39.79 in API calls.
+
+### The earlier held-out run
+
+Suite `library` measured the first version of the search on 55 different questions: 63.0% of answers conveyed every required fact (51 to 75), and the 8 passages contained every required fact 61.8% of the time. The one comparison named in advance there, the first version against vector search alone, came out at +1.8 points (interval -5.5 to +9.7, p = 0.76). Keyword search alone scored 73.9% and switching source balancing off scored 67.9%, both after the fact. Those two observations are what the rebuild started from, and `library2` is the fresh set that tested them.
 
 ## Contextual retrieval (optional)
 
 A passage cut out of a longer document often loses what made it findable: "revenue grew 3% over the previous quarter" doesn't say whose revenue or which quarter. With `CONTEXTUAL_CHUNKS=true`, Claude Haiku reads each whole document during ingest and writes a 50 to 100 token note placing each passage within it, following Anthropic's [Contextual Retrieval](https://www.anthropic.com/engineering/contextual-retrieval) method. The note is embedded and keyword-indexed together with the passage. Claude still answers from the bare passage, and the sources rail shows the passage unchanged. In Anthropic's tests this cut top-20 retrieval failures by 35% with contextual embeddings alone and by 49% with contextual BM25 as well.
 
-Because MiniLM reads only the first 256 tokens it embeds, the note pushes the end of a 300-token passage out of view. Pair it with smaller passages:
+The built-in embedding model reads only the first 256 tokens of what it is given (81% of the passages in my library are longer than that), so the note pushes the end of a 300-token passage out of view. Pair it with smaller passages:
 
 ```bash
 CONTEXTUAL_CHUNKS=true
