@@ -142,7 +142,29 @@ def app():
     import embedder
     import query_rewriter
     from types import SimpleNamespace
+    _share_collection(embedder)
     return SimpleNamespace(chat=chat, config=config, embedder=embedder, query_rewriter=query_rewriter)
+
+
+_collection_lock = threading.Lock()
+
+
+def _share_collection(embedder) -> None:
+    """The app opens a new Chroma client on every call, which is fine for one request at a
+    time. The harness works on many cases at once, and Chroma clients cannot be constructed
+    concurrently, so here the collection is opened once and shared by every thread."""
+    if getattr(embedder._get_collection, "_shared", False):
+        return
+    original, cache = embedder._get_collection, {}
+
+    def shared():
+        with _collection_lock:
+            if "c" not in cache:
+                cache["c"] = original()
+            return cache["c"]
+
+    shared._shared = True
+    embedder._get_collection = shared
 
 
 def corpus_fingerprint() -> dict:

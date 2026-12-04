@@ -18,7 +18,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 
 from . import prompts
-from .llm import HarnessError, MeteredClient, ask_json
+from .llm import BudgetExceeded, HarnessError, MeteredClient, ask_json
 from .suite import Suite, app, append_jsonl, read_jsonl, write_jsonl
 
 OVERSAMPLE = 3          # candidates drawn per wanted case, since skipping is allowed
@@ -73,16 +73,22 @@ AUDIT_FLAGS_UNANS = ["answerable_here", "giveaway", "off_topic", "real_name", "o
 
 
 def pmap(fn, items, workers: int = 6):
-    """Run fn over items concurrently. Returns [(item, result_or_None, HarnessError_or_None)]."""
-    out = []
+    """Run fn over items concurrently, yielding (item, result_or_None, HarnessError_or_None) as each
+    one finishes, so the caller can write every finished row to disk before the next arrives.
+    A crash inside one item is reported as that item's error and never discards the others."""
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(fn, it): it for it in items}
         for fut in concurrent.futures.as_completed(futures):
             try:
-                out.append((futures[fut], fut.result(), None))
+                yield futures[fut], fut.result(), None
             except HarnessError as exc:
-                out.append((futures[fut], None, exc))
-    return out
+                yield futures[fut], None, exc
+            except BudgetExceeded:
+                for f in futures:
+                    f.cancel()
+                raise
+            except Exception as exc:  # noqa: BLE001
+                yield futures[fut], None, HarnessError("harness", f"{type(exc).__name__}: {str(exc)[:300]}")
 
 
 # ── document index ─────────────────────────────────────────────────────────
