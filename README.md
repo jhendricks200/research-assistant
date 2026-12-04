@@ -67,7 +67,11 @@ Suite `library2` has 67 new questions (55 answerable, 12 unanswerable on purpose
 
 The gain sits where the diagnosis said it would. On questions about news reports the passages held every required fact 98% of the time, up from 46%. The other strata were already at or near their ceiling and each has only 4 to 11 questions.
 
-**One result went the wrong way.** The rebuilt search handled 11 of the 12 unanswerable questions correctly and the first version handled all 12. With 12 questions, one question cannot be told apart from noise, but the plan said in advance that a drop here would be reported as a regression, because showing a model 20 passages gives it more chances to answer anyway than showing it 8. It is one to watch.
+Splitting the questions by the language of the passage that holds the answer, which I did after the run, shows most of it is the foreign-language fix. For 13 of the 55 questions that passage is not in Latin script (12 Cyrillic, 1 Arabic). On those the first version found the facts 3.8% of the time and the rebuilt search 96.2%. On the other 42 it went from 90.5% to 97.6%.
+
+**One result went the wrong way.** The rebuilt search handled 11 of the 12 unanswerable questions correctly and the first version handled all 12. The miss was a question about a real document asking for a detail it does not give, and the assistant answered it. With 12 questions, one question cannot be told apart from noise, but the plan said in advance that a drop here would be reported as a regression, because showing a model 20 passages gives it more chances to answer anyway than showing it 8. It is one to watch.
+
+The three answerable questions the rebuilt search got wrong all ended with the assistant saying its sources did not cover the point. None asserted something false. For one, the search did not find the passage. For the other two the passages were there and the model did not use them.
 
 ### What each change contributes
 
@@ -91,7 +95,7 @@ I also tried a cross-encoder reranker (bge-reranker-v2-m3) on the 92 tuning ques
 
 The judge passed its self-test on suite `library`, and when it graded a sample twice there it changed 0 of 22 fact verdicts. It has still not been checked against a person's labels; a blind sample of 20 is prepared for that. To stay inside the budget, `library2` ran one answer per question and did not repeat the self-test or the two controls (the same model given the evidence directly, 100% on `library`, and with no library at all, 0%).
 
-One of the rebuilt search's 55 answers was cut off or refused and is counted as not scored, so its 94.4% is 51 of 54. Three of the first version's answers could not be scored, so its 69.2% is 36 of 52, and the paired test uses the 51 questions scored for both.
+One of the rebuilt search's 55 answers came back from the model as a refusal with no text. The harness counts that as not scored and never as wrong, so its 94.4% is 51 of 54. Three of the first version's answers got an "unclear" verdict from the judge and are left out the same way, so its 69.2% is 36 of 52. The paired test uses the 51 questions scored for both.
 
 The questions are model-written, with a median of 29 words and explicit dates and outlets, and on average 41% of a question's content words appear in its source passage. Real questions are shorter and vaguer. Some strata are small (4 or 5 questions), and there are only 12 unanswerable questions. The results describe one frozen copy of one library.
 

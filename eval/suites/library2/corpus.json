@@ -1,0 +1,9 @@
+{
+ "collection": "globalrecon_articles__bge-m3",
+ "embed_model": "BAAI/bge-m3",
+ "passages": 148727,
+ "ids_sha256": "89f256d753bb1990f9bad8f54a4161927ee14d500056262acd2f6c3e30e89df1",
+ "keyword_index": true,
+ "chunk_size_tokens": 300,
+ "contextual_chunks": false
+}
