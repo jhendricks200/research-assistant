@@ -86,6 +86,10 @@ class FakeModel:
                     "reference_answer": fact, "key_facts": [fact],
                     "evidence": [{"chunk_id": focus.group(1), "quote": fact}],
                     "question_type": "lookup", "difficulty": "plain", "why_hard": "Paraphrased title only."}
+        if "translations" in req:
+            q = user.rsplit("Current question: ", 1)[-1]
+            return {"standalone": q, "variations": [q + " explained"],
+                    "translations": [{"language": "Russian", "query": "кофе " + q}]}
         if "invented_terms" in req:
             return {"skip": False, "skip_reason": "", "question": "What did Zorblatt Quexley conclude about tamping?",
                     "invented_terms": ["Zorblatt Quexley"], "absent_fact": "No such person appears.", "note": "Invented name."}
@@ -205,6 +209,56 @@ def test_retrieval_lab_replays_the_shipped_pipeline(env, capsys):
     out = capsys.readouterr().out
     done, total = out.split("replay check: ")[1].split(" shipped")[0].split(" of ")
     assert int(total) > 0 and done == total  # the offline replay is the app's fusion, exactly
+
+
+class _FakeEncoder:
+    """Hashed bag of words: enough for the lab's plumbing to be exercised without a model download."""
+
+    def encode(self, texts, **kw):
+        import numpy as np
+        out = np.zeros((len(texts), 64), dtype="float32")
+        for i, t in enumerate(texts):
+            for w in re.findall(r"\w+", t.lower()):
+                out[i, hash(w) % 64] += 1.0
+            out[i] /= max(np.linalg.norm(out[i]), 1e-9)
+        return out
+
+    def predict(self, pairs, **kw):
+        return [len(set(q.lower().split()) & set(t.lower().split())) for q, t in pairs]
+
+
+def test_multilingual_lab_runs_end_to_end(env, capsys, monkeypatch):
+    from eval.harness import lab_ml
+    monkeypatch.setattr(lab_ml, "_encoder", lambda: (_FakeEncoder(), "cpu"))
+    monkeypatch.setattr(lab_ml, "_reranker", lambda: _FakeEncoder())
+    s = suite_mod.Suite("t")
+    lab_ml.dump(s)
+    lab_ml.census(s)
+    lab_ml.kw_build(s)
+    lab_ml.embed(s, chunk=8)
+    lab_ml.embed(s, chunk=8)  # a second call resumes and has nothing to do
+    lab_ml.rewrite2(s, env.client)
+    lab_ml.deep2(s, depth=10)
+    lab_ml.rerank(s)
+    lab_ml.sim2(s)
+    out = capsys.readouterr().out
+    assert "embeddings complete" in out and "top settings at n=8" in out and "reranker over the top" in out
+    lab = lab_ml.Lab2(s)
+    key = next(iter(lab.rw))
+    assert lab.rw[key]["t"] and lab.rank(key, n=5) and lab.rank(key, n=5, rerank=True)
+    # the keyword index matches Cyrillic and Chinese, which the app's tokenizer drops
+    assert lab_ml.kw_tokens("курс евро 中标金额 the rate") == ["курс", "евро", "中标", "标金", "金额", "rate"]
+
+
+def test_text_repair():
+    import textfix
+    ru, zh = "Центральный банк России установил курс евро.", "中标金额为人民币 1,234,500 元"
+    assert textfix.repair_info(ru.encode("utf-8").decode("latin-1")) == (ru, "utf8")
+    assert textfix.repair_info(zh.encode("utf-8").decode("latin-1")) == (zh, "utf8")
+    assert textfix.repair_info(ru.encode("cp1251").decode("latin-1")) == (ru, "cp1251")
+    for clean in (ru, zh, "L'été dernier à Orléans, le café était déjà très cher.", "plain", ""):
+        assert textfix.repair_info(clean) == (clean, "")
+    assert [textfix.script_of(t) for t in (ru, zh, "plain text")] == ["cyrillic", "cjk", "latin"]
 
 
 def test_changing_a_sealed_question_blocks_the_test_split(env):

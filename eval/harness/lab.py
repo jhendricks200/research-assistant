@@ -77,6 +77,21 @@ def deep(suite: Suite, depth: int = DEPTH) -> None:
     print(f"deep lists for {len(rows)} queries, {len(meta)} distinct passages, depth {depth}")
 
 
+def cover_of(c: dict, qrels: dict, ids: list[str]) -> tuple[float, float, float]:
+    """(cover, gold passage hit, share of the passages that have no judgment)."""
+    gold = set(c.get("gold_passage_ids") or [])
+    got = set(ids)
+    facts, holes = set(), 0
+    for pid in ids:
+        q = qrels.get((c["id"], pid))
+        if q is None:
+            holes += pid not in gold
+        elif q.get("supported"):
+            facts.update(q["supported"])
+    full = len(facts) == len(c["key_facts"]) or (bool(gold) and gold <= got)
+    return float(full), float(bool(gold & got)), holes / len(ids) if ids else 0.0
+
+
 class Lab:
     def __init__(self, suite: Suite):
         self.suite = suite
@@ -129,19 +144,7 @@ class Lab:
         return out
 
     def cover(self, cid: str, ids: list[str]) -> tuple[float, float, float]:
-        """(cover, gold passage hit, share of the passages that have no judgment)."""
-        c = self.cases[cid]
-        gold = set(c.get("gold_passage_ids") or [])
-        got = set(ids)
-        facts, holes = set(), 0
-        for pid in ids:
-            q = self.qrels.get((cid, pid))
-            if q is None:
-                holes += pid not in gold
-            elif q.get("supported"):
-                facts.update(q["supported"])
-        full = len(facts) == len(c["key_facts"]) or (bool(gold) and gold <= got)
-        return float(full), float(bool(gold & got)), holes / len(ids) if ids else 0.0
+        return cover_of(self.cases[cid], self.qrels, ids)
 
     def score(self, split=None, stratum=None, **cfg) -> dict:
         per = defaultdict(list)
