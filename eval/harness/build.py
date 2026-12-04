@@ -167,6 +167,15 @@ def sample(suite: Suite) -> None:
     seed = suite.cfg["seed"]
     legacy_docs = {s for c in read_jsonl(suite.work / "legacy_cases.jsonl") for s in c.get("gold_sources", [])}
     rows, used = [], set()
+    # A follow-up suite must be fresh: every document an earlier suite kept a question from is
+    # out of the frame, so nothing that informed tuning can reappear as a test question.
+    for other in suite.cfg.get("exclude_suites", []):
+        for c in read_jsonl(suite.dir.parent / other / "cases.jsonl"):
+            used.update(c.get("gold_sources", []))
+            used.add((c.get("provenance") or {}).get("source_document"))
+    used.discard(None)
+    if used:
+        print(f"excluding {len(used)} documents already used by {', '.join(suite.cfg['exclude_suites'])}")
     plan = [("answerable", name, spec) for name, spec in suite.cfg["strata"].items()]
     plan += [(kind, f"un-{kind}", spec) for kind, spec in suite.cfg.get("unanswerable", {}).items()]
     for kind, name, spec in plan:

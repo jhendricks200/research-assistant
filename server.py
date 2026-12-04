@@ -13,7 +13,7 @@ Endpoints:
 
 Reuses:
     embedder.search_multi / embedder.topic_filter / embedder.collection_stats / embedder.prewarm
-    query_rewriter.rewrite
+    query_rewriter.plan
     chat._build_context / chat._SYSTEM
     config.ANTHROPIC_API_KEY / config.CHAT_MODEL
 
@@ -157,11 +157,11 @@ async def ask_endpoint(req: AskRequest) -> StreamingResponse:
                 else None
             )
             history_msgs = [m.model_dump() for m in req.history]
-            queries = await asyncio.to_thread(
-                query_rewriter.rewrite, req.question, history_msgs
+            plan = await asyncio.to_thread(
+                query_rewriter.plan, req.question, history_msgs
             )
             results = await asyncio.to_thread(
-                embedder.search_multi, queries, 8, filters
+                lambda: embedder.search_multi(plan["dense"], filters=filters, keyword_queries=plan["keyword"])
             )
         except Exception as exc:
             logger.exception("Retrieval failed")

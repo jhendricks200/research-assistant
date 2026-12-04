@@ -17,6 +17,7 @@
   "test_fraction": 0.5,
   "reps": {"dev": 2, "test": 2},
   "pool_depth": 10,
+  "pool_variants": ["shipped", "vector", "bm25"],
   "prereg": {
     "reps": 2,
     "confirmatory": [
