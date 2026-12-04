@@ -6,13 +6,28 @@ I built it for a personal library of about 34,000 documents (148,727 passages). 
 
 ## How a question is answered
 
-1. **Rewrite.** Claude Haiku turns the question into a standalone version, resolving "it" and "that" from the conversation, plus two alternate phrasings that expand acronyms and swap in synonyms. The original wording is kept as well, so 3 or 4 queries go out.
-2. **Search two ways.** Each query runs against a vector index (ChromaDB with all-MiniLM-L6-v2, cosine similarity) and a keyword index (SQLite FTS5 with BM25 ranking and stemming). Each index returns its top 20 passages. Vector hits below 0.2 similarity are dropped.
-3. **Fuse.** All the ranked lists are merged with reciprocal rank fusion (k = 60). A passage that ranks well for several phrasings, or in both indexes, rises to the top.
-4. **Balance sources.** If one source type dominates the library, it can crowd everything else out. The final 8 passages can include at most 3 of the dominant type, and the types you care most about get a 1.5x boost in the fused score. Both settings live in `.env`.
-5. **Answer.** Claude Sonnet gets the 8 passages as numbered excerpts. It is told to answer only what they support, cite with markers like [1][3], say plainly what is missing when coverage is partial, and decline when the passages are unrelated to the question.
+1. **Rewrite and translate.** Claude Haiku turns the question into a standalone version, resolving "it" and "that" from the conversation, plus two alternate phrasings that expand acronyms and swap in synonyms. When the subject's original sources are likely to be in another language, it also translates the question into up to three of them, in native script. An English question about a Russian ministry is asked in Russian too.
+2. **Search two ways.** A vector index (ChromaDB, cosine similarity) is searched with every phrasing and translation. A keyword index (SQLite FTS5 with BM25 ranking) is searched with the question as typed and its translations. Each search returns its top 20 passages. Vector hits below 0.2 similarity are dropped.
+3. **Fuse.** The ranked lists are merged with reciprocal rank fusion (k = 60). Keyword lists count three times as much as vector lists, because an exact match on a name, a number or a date is the stronger signal in a library of reporting.
+4. **Answer.** Claude Sonnet gets the top 20 passages as numbered excerpts. It is told to answer only what they support, cite with markers like [1][3], say plainly what is missing when coverage is partial, and decline when the passages are unrelated to the question.
 
 Optional topic filters apply to both indexes. Conversation history keeps the last 10 exchanges.
+
+Two things happen at indexing time that the search depends on. Text that was saved in the wrong encoding (UTF-8 or Windows-1251 read as Latin-1, which turns "Кремль" into "ÐšÑ€ÐµÐ¼Ð»ÑŒ") is repaired before it is indexed. And the keyword index keeps words in every script, with Chinese, Japanese and Korean text indexed as overlapping character pairs because those languages do not put spaces between words.
+
+### Multilingual libraries
+
+The built-in embedding model (all-MiniLM-L6-v2) only understands English. That is fine for the sample library. For a library with other languages in it, switch to a multilingual model:
+
+```bash
+.venv/bin/pip install -r requirements-multilingual.txt   # about 1 GB with torch
+echo "EMBED_MODEL=BAAI/bge-m3" >> .env
+.venv/bin/python main.py reindex
+```
+
+`reindex` copies every passage from the existing index into a new one built with the new model, repairing text on the way, and rebuilds the keyword index beside it. The old index is left in place, so removing the `EMBED_MODEL` line switches back. The model is a 2.3 GB download on first use. On my library (148,727 passages) the embedding pass took about four hours on an Apple M4.
+
+Source balancing from the first version (a cap on how many passages one source type may take, and a score boost for others) is still available through `SOURCE_CAP` and `SOURCE_BOOST`, and is off by default. The evaluation below is why.
 
 ## Results
 
@@ -108,7 +123,7 @@ To use your own documents, set `DOCS_PATH=library` in `.env`, import a folder of
 .venv/bin/python import_folder.py ~/path/to/notes
 ```
 
-Other commands are `main.py query "text"` (raw search results), `main.py stats`, `main.py watch` (re-index files as they change) and `main.py keywords` (rebuild the keyword index).
+Other commands are `main.py query "text"` (raw search results), `main.py stats`, `main.py watch` (re-index files as they change), `main.py keywords` (rebuild the keyword index) and `main.py reindex` (rebuild the index with another embedding model).
 
 ## Run the tests
 
@@ -119,27 +134,9 @@ The offline tests index a tiny fixture library (12 made-up notes about brewing c
 .venv/bin/python -m pytest tests -q
 ```
 
-The rigorous harness lives in `eval/harness/` and is described in [eval/README.md](eval/README.md); `python -m pytest tests/test_eval_harness.py` runs all of it offline against a fake model. The original, smaller harness is still here for the reranker and embedder variants. It scores retrieval and answers against `eval/questions.jsonl`: 12 questions about the sample library, the kind a reviewer might ask about the projects, including one it should decline. Rewrites are made once with Haiku and cached, so comparing retrieval variants is free. A full run costs about 24 API calls and is capped at 30.
+The evaluation harness lives in `eval/harness/` and is described in [eval/README.md](eval/README.md). `python -m pytest tests/test_eval_harness.py` runs all of it offline against a fake model, including the frozen copy of the first pipeline and the retrieval lab. `eval/questions.jsonl` holds 12 hand-written questions about the sample library, which the harness can import as development cases (`python -m eval.harness <suite> legacy eval/questions.jsonl`).
 
-```bash
-.venv/bin/python eval/run_eval.py rewrite
-.venv/bin/python eval/run_eval.py retrieve baseline
-.venv/bin/python eval/run_eval.py retrieve hybrid_balance
-.venv/bin/python eval/run_eval.py answer hybrid_balance
-```
-
-On the bundled 15-document sample, with Claude Sonnet 5.5 answering, the shipped configuration put the right source in the 8 passages for all 11 answerable questions and ranked it first for 8. All 11 answers contained the required facts with citations, and the question the library can't answer was declined. The sample is too small to separate retrieval variants: contextual retrieval tied the plain index there, because there were no misses left to fix. Source balancing is meant for libraries dominated by one source type, and this small sample has none, so expect it to matter only on larger collections.
-
-To score contextual retrieval, build a second index and run the same commands against it. Results are saved with a `_ctx` suffix next to the plain runs, and the cached rewrites are shared:
-
-```bash
-export CONTEXTUAL_CHUNKS=true CHUNK_SIZE_TOKENS=200 CHROMA_PATH=chroma_db_ctx
-.venv/bin/python main.py ingest
-.venv/bin/python eval/run_eval.py retrieve hybrid_balance
-.venv/bin/python eval/run_eval.py answer hybrid_balance
-```
-
-The reranker and alternate-embedder variants need `requirements-eval.txt`, about 1 GB including torch. Run `eval/embed_bge.py` before the `bge_*` variants.
+To score contextual retrieval, build a second index (`CONTEXTUAL_CHUNKS=true CHUNK_SIZE_TOKENS=200 CHROMA_PATH=chroma_db_ctx`, then `main.py ingest`) and run a suite against it.
 
 ## Adding sources
 
@@ -162,17 +159,18 @@ Missing `topics`, `tags`, `entities`, `status` or `source_type` fields are fille
 
 | File | Role |
 |---|---|
-| `main.py` | CLI: ingest, watch, query, stats, chat, keywords |
+| `main.py` | CLI: ingest, watch, query, stats, chat, keywords, reindex |
 | `pipeline.py` | Per-file flow: auto-tag, parse, chunk, normalize, embed. Skips unchanged files using a content hash. |
 | `parser.py` | Frontmatter and section-aware chunking (about 300 tokens with 50 overlap, set by `CHUNK_SIZE_TOKENS`) |
 | `autotag.py` | Fills missing metadata with Claude Haiku |
 | `normalizer.py` | Synonym normalization before embedding |
-| `embedder.py` | Vector store, keyword index, fusion and source balancing. Both indexes are updated by the same two write functions. |
+| `embedder.py` | Vector store, keyword index, weighted fusion, optional source balancing, and `reindex` for switching embedding models. Both indexes are updated by the same two write functions. |
+| `textfix.py` | Repairs text saved in the wrong encoding, detects a passage's script, and splits CJK text for the keyword index |
 | `contextualizer.py` | Optional contextual retrieval: Haiku-written notes that place each passage in its document, cached |
-| `query_rewriter.py` | Multi-query rewriting with Claude Haiku |
+| `query_rewriter.py` | One Claude Haiku call that returns alternate phrasings and translations of the question |
 | `chat.py` | Prompt, context building and the terminal chat |
 | `server.py`, `web/` | FastAPI backend that streams answers, and a single-page web UI with a sources rail |
 | `watcher.py` | Re-indexes files as they are saved |
-| `eval/` | Evaluation harness, sample question set, optional reranker and embedder experiments |
+| `eval/` | Evaluation harness, the frozen first pipeline it compares against, the retrieval lab, and the published results |
 | `samples/library/` | The sample library: project write-ups |
 | `tests/` | Offline tests and the coffee fixture library |
