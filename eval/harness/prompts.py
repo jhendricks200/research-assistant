@@ -159,6 +159,30 @@ overall is "ok", "review" or "broken".
 
 """ + DATA_RULE
 
+REPAIR = """\
+You are repairing one case from an evaluation suite for a retrieval-augmented research \
+assistant. An auditor flagged problems with it. You get the case, the auditor's flags \
+with reasons, and the source document as the passages the assistant retrieves.
+
+Fix only what was flagged, and change as little as possible:
+- key_fact_overreach: remove or narrow the key fact so that it demands only what a fully \
+correct answer to the question must contain. One to three key facts must remain.
+- gold_suspect: correct the reference answer and key facts so each is directly stated in \
+the passages. If the passages cannot support an answer to this question, drop the case.
+- ambiguous: add the anchor (date, actor, place, outlet) that leaves exactly one \
+defensible answer, or drop the case if none exists.
+- unnatural: rephrase the question as a researcher would type it, without wording that \
+only someone looking at the library would use (for example "per its entity profile").
+- answer_leak: take the answer out of the question.
+- other: act on the reason if it describes a real defect; otherwise leave the case alone.
+
+Every key fact must be supported by a verbatim quote in `evidence`, copied exactly from \
+one passage, with that passage's id. Keep the question's subject and the passage it \
+targets. Set action to "keep" if the flags do not hold up, "revise" if you changed \
+anything, or "drop" if the case cannot be made sound.
+
+""" + DATA_RULE
+
 # ── Relevance judgments ────────────────────────────────────────────────────
 
 QREL = """\

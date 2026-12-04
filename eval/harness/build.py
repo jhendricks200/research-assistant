@@ -382,29 +382,29 @@ def assemble(suite: Suite) -> list[dict]:
     return cases
 
 
+def _audit_case(suite: Suite, client: MeteredClient, c: dict) -> dict:
+    if c["kind"] == "answerable":
+        ps = passages_by_id(c["gold_passage_ids"]) or {p["id"]: p for p in doc_passages(c["gold_sources"][0])[:6]}
+        user = (f"<question>{c['question']}</question>\n<reference_answer>{c['reference_answer']}</reference_answer>\n"
+                f"<key_facts>\n{_numbered(c['key_facts'])}\n</key_facts>\n" + render_document(list(ps.values())))
+        data, _ = ask_json(client, "audit", suite.model("auditor"), prompts.AUDITOR, user,
+                           _audit_schema(AUDIT_FLAGS), effort="medium")
+    else:
+        src = c["provenance"].get("source_document")
+        doc = render_document(doc_passages(src), c["provenance"].get("focus_passage")) if src else "<document/>"
+        user = (f"<question>{c['question']}</question>\n<believed_absent>{c['unanswerable']['absent_fact']}"
+                f"</believed_absent>\n{doc}")
+        data, _ = ask_json(client, "audit", suite.model("auditor"), prompts.AUDITOR_UNANSWERABLE, user,
+                           _audit_schema(AUDIT_FLAGS_UNANS), effort="medium")
+    return {"id": c["id"], **data}
+
+
 def audit(suite: Suite, client: MeteredClient, workers: int = 6) -> None:
     """Tier 3 of the checklist: one isolated auditor call per case."""
     out_path = suite.work / "audit.jsonl"
     done = {r["id"] for r in read_jsonl(out_path)}
     todo = [c for c in assemble(suite) if c["id"] not in done]
-
-    def one(c: dict) -> dict:
-        if c["kind"] == "answerable":
-            ps = passages_by_id(c["gold_passage_ids"]) or {p["id"]: p for p in doc_passages(c["gold_sources"][0])[:6]}
-            user = (f"<question>{c['question']}</question>\n<reference_answer>{c['reference_answer']}</reference_answer>\n"
-                    f"<key_facts>\n{_numbered(c['key_facts'])}\n</key_facts>\n" + render_document(list(ps.values())))
-            data, _ = ask_json(client, "audit", suite.model("auditor"), prompts.AUDITOR, user,
-                               _audit_schema(AUDIT_FLAGS), effort="medium")
-        else:
-            src = c["provenance"].get("source_document")
-            doc = render_document(doc_passages(src), c["provenance"].get("focus_passage")) if src else "<document/>"
-            user = (f"<question>{c['question']}</question>\n<believed_absent>{c['unanswerable']['absent_fact']}"
-                    f"</believed_absent>\n{doc}")
-            data, _ = ask_json(client, "audit", suite.model("auditor"), prompts.AUDITOR_UNANSWERABLE, user,
-                               _audit_schema(AUDIT_FLAGS_UNANS), effort="medium")
-        return {"id": c["id"], **data}
-
-    for c, row, err in pmap(one, todo, workers):
+    for c, row, err in pmap(lambda c: _audit_case(suite, client, c), todo, workers):
         if err:
             append_jsonl(suite.work / "errors.jsonl", {"stage": "audit", "id": c["id"], "class": err.failure_class,
                                                       "error": str(err)})
@@ -413,6 +413,75 @@ def audit(suite: Suite, client: MeteredClient, workers: int = 6) -> None:
     rows = read_jsonl(out_path)
     print("audit:", dict(Counter(r["overall"] for r in rows)),
           "flags:", dict(Counter(f for r in rows for f, v in r["flags"].items() if v["flagged"])))
+
+
+SCHEMA_REPAIR = {
+    "type": "object", "additionalProperties": False,
+    "required": ["action", "what_changed", "question", "reference_answer", "key_facts", "evidence"],
+    "properties": {"action": {"type": "string", "enum": ["keep", "revise", "drop"]},
+                   "what_changed": {"type": "string"}, "question": {"type": "string"},
+                   "reference_answer": {"type": "string"},
+                   "key_facts": {"type": "array", "items": {"type": "string"}}, "evidence": _EVIDENCE},
+}
+
+
+def repair(suite: Suite, client: MeteredClient, workers: int = 6) -> None:
+    """Act on the audit. Every answerable case the auditor flagged is revised by a separate call,
+    its evidence is re-verified by string match, and it is audited again. A revised case gets a
+    new id (suffix "r") so nothing cached for the old wording can be reused. The split a case was
+    drawn into does not change, and no system's score is consulted. Runs before `seal` only."""
+    cases = suite.cases()
+    log_path = suite.work / "repair.jsonl"
+    done = {r["id"] for r in read_jsonl(log_path)}
+    todo = [c for c in cases if c["kind"] == "answerable" and (c.get("audit") or {}).get("flags")
+            and c["id"] not in done and not c["provenance"].get("repaired")]
+
+    def one(c: dict) -> dict:
+        flags = "\n".join(f"- {f}: {reason}" for f, reason in c["audit"]["flags"].items())
+        doc = render_document(doc_passages(c["gold_sources"][0]), c["provenance"].get("focus_passage"))
+        user = (f"<question>{c['question']}</question>\n<reference_answer>{c['reference_answer']}</reference_answer>\n"
+                f"<key_facts>\n{_numbered(c['key_facts'])}\n</key_facts>\n<auditor_flags>\n{flags}\n</auditor_flags>\n{doc}")
+        data, rec = ask_json(client, "repair", suite.model("generator"), prompts.REPAIR, user, SCHEMA_REPAIR,
+                             effort="medium", max_tokens=6000)
+        out = {"id": c["id"], "action": data["action"], "what_changed": data["what_changed"], "new": None}
+        if data["action"] != "revise":
+            return out
+        check = _check_evidence({"output": {**data, "skip": False}, "source": c["gold_sources"][0]})
+        if not check["ok"]:
+            return {**out, "action": "drop", "what_changed": "revision failed the verbatim evidence check"}
+        new = {**c, "id": c["id"] + "r", "question": data["question"].strip(),
+               "reference_answer": data["reference_answer"], "key_facts": data["key_facts"],
+               "evidence": data["evidence"], "gold_passage_ids": check["gold_passage_ids"],
+               "tags": [t for t in c["tags"] if t != "audit_review"],
+               "provenance": {**c["provenance"], "repaired": True, "repaired_by": rec.model,
+                              "flags_before_repair": c["audit"]["flags"], "what_changed": data["what_changed"]}}
+        second = _audit_case(suite, client, new)
+        if second["overall"] == "broken":
+            return {**out, "action": "drop", "what_changed": "still broken after revision"}
+        if second["overall"] == "review":
+            new["tags"] = new["tags"] + ["audit_review"]
+        new["audit"] = {"overall": second["overall"],
+                        "flags": {f: v["reason"] for f, v in second["flags"].items() if v["flagged"]}}
+        return {**out, "new": new}
+
+    for c, row, err in pmap(one, todo, workers):
+        if err:
+            append_jsonl(suite.work / "errors.jsonl", {"stage": "repair", "id": c["id"], "class": err.failure_class,
+                                                      "error": str(err)})
+        else:
+            append_jsonl(log_path, row)
+    log = {r["id"]: r for r in read_jsonl(log_path)}
+    out = []
+    for c in cases:
+        r = log.get(c["id"])
+        if r is None or r["action"] == "keep":
+            out.append(c)
+        elif r["action"] == "revise":
+            out.append(r["new"])
+    write_jsonl(suite.cases_path, sorted(out, key=lambda c: c["id"]))
+    print("repair:", dict(Counter(r["action"] for r in log.values())),
+          "| after repair:", dict(Counter((c.get("audit") or {}).get("overall") for c in out)),
+          "| by split and kind:", dict(Counter((c["split"], c["kind"]) for c in out)))
 
 
 def _numbered(items: list[str]) -> str:

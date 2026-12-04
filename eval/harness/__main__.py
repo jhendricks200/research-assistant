@@ -8,6 +8,7 @@ Building the question set (once per library snapshot):
     generate                    write one question per sampled document
     audit                       one isolated auditor call per case
     finalize                    drop broken cases, draw the dev/test split
+    repair                      revise the cases the audit flagged, re-verify and re-audit them
     stats                       model-free checks on the question set
 
 Running (dev while iterating; test only after `seal`):
@@ -40,7 +41,7 @@ from . import prereg
 from .llm import Ledger, make_client
 from .suite import Suite, app, assert_corpus, budget_cap, corpus_fingerprint
 
-PAID = {"legacy", "generate", "audit", "retrieve", "pool", "qrels", "qrels-validate", "confirm-unanswerable",
+PAID = {"legacy", "generate", "audit", "repair", "retrieve", "pool", "qrels", "qrels-validate", "confirm-unanswerable",
         "answer", "judge", "selftest", "consistency"}
 
 
@@ -111,6 +112,10 @@ def main(argv: list[str] | None = None, client=None) -> None:
         if (suite.dir / "prereg.json").exists():
             raise SystemExit("the suite is sealed; its questions can no longer change")
         build.finalize(suite)
+    elif cmd == "repair":
+        if (suite.dir / "prereg.json").exists():
+            raise SystemExit("the suite is sealed; its questions can no longer change")
+        build.repair(suite, client)
     elif cmd == "stats":
         setstats.compute(suite)
     elif cmd == "retrieve":

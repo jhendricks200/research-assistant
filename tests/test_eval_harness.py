@@ -92,6 +92,9 @@ class FakeModel:
         if "absent_fact" in req:
             return {"skip": False, "skip_reason": "", "question": "What altitude were the beans grown at?",
                     "absent_fact": "No altitude is given.", "note": "Plausible but absent detail."}
+        if "action" in req:
+            return {"action": "keep", "what_changed": "", "question": "", "reference_answer": "", "key_facts": [],
+                    "evidence": []}
         if "flags" in req:
             flags = schema["properties"]["flags"]["required"]
             return {"flags": {f: {"flagged": False, "reason": ""} for f in flags}, "overall": "ok"}
@@ -136,6 +139,7 @@ def test_end_to_end(env, capsys):
     run("generate")
     run("audit")
     run("finalize")
+    run("repair")
     run("stats")
     s = suite_mod.Suite("t")
     cases = s.cases()
