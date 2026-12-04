@@ -26,10 +26,22 @@ N_RESULTS = 8
 RRF_K = 60
 RETRIEVE_PER_QUERY = 20
 MIN_SIMILARITY = 0.2
-CAPPED_TYPE = os.environ.get("CAPPED_SOURCE_TYPE", "report")
-REPORT_CAP = int(os.environ.get("V1_CAPPED_SOURCE_MAX", "3"))
-OWN_TYPES = set(filter(None, os.environ.get("BOOSTED_SOURCE_TYPES", "article,analysis").split(",")))
-OWN_BOOST = float(os.environ.get("V1_BOOST_FACTOR", "1.5"))
+# Source balancing as the old app had it: on, cap 3 and boost 1.5 unless .env said otherwise.
+# These are the names the old app read; the current app reads different ones.
+CAPPED_TYPE = "report"
+REPORT_CAP = 3
+OWN_TYPES = {"article", "analysis"}
+OWN_BOOST = 1.5
+
+
+def _load_settings() -> None:
+    """Read the old settings after the app's config has loaded .env."""
+    global CAPPED_TYPE, REPORT_CAP, OWN_TYPES, OWN_BOOST
+    import config  # noqa: F401 - loads .env
+    CAPPED_TYPE = os.environ.get("CAPPED_SOURCE_TYPE", "report")
+    REPORT_CAP = int(os.environ.get("CAPPED_SOURCE_MAX", "3"))
+    OWN_TYPES = set(filter(None, os.environ.get("BOOSTED_SOURCE_TYPES", "article,analysis").split(",")))
+    OWN_BOOST = float(os.environ.get("BOOST_FACTOR", "1.5"))
 _N_VARIATIONS = 3
 
 SYSTEM = """\
@@ -121,6 +133,7 @@ def _collection():
             import chromadb
             from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
             import config
+            _load_settings()
             client = chromadb.PersistentClient(path=config.CHROMA_PATH)
             _state["coll"] = client.get_collection(name=config.COLLECTION_NAME,
                                                    embedding_function=DefaultEmbeddingFunction())

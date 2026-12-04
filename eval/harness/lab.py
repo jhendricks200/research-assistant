@@ -104,6 +104,7 @@ class Lab:
         self.meta = json.loads((_lab(suite) / "meta.json").read_text())
         self.rw = _queries(suite)
         self.qrels = qrels_mod.load(suite)
+        baseline_v1._load_settings()
         self.own = baseline_v1.OWN_TYPES
         self.capped = suite.cfg.get("capped_type", "report")
 

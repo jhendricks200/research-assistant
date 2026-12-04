@@ -85,9 +85,10 @@ QUERY_TRANSLATIONS = os.environ.get("QUERY_TRANSLATIONS", "true").strip().lower(
 
 # Source balancing: cap one dominant source type and boost the types you care most about.
 # Off by default. On the full-library evaluation the cap removed the passage that held the
-# answer more often than it made room for a better one. Set CAPPED_SOURCE_MAX to a positive
-# number to turn it back on.
+# answer more often than it made room for a better one. Set SOURCE_CAP to a positive number
+# to turn it on. (Earlier versions read CAPPED_SOURCE_MAX and BOOST_FACTOR, with the cap on
+# by default. Those names are no longer read, so an old .env cannot switch it back on by accident.)
 CAPPED_SOURCE_TYPE = os.environ.get("CAPPED_SOURCE_TYPE", "report")
-CAPPED_SOURCE_MAX = int(os.environ.get("CAPPED_SOURCE_MAX", "0"))
+CAPPED_SOURCE_MAX = int(os.environ.get("SOURCE_CAP", "0"))
 BOOSTED_SOURCE_TYPES = set(filter(None, os.environ.get("BOOSTED_SOURCE_TYPES", "article,analysis").split(",")))
-BOOST_FACTOR = float(os.environ.get("BOOST_FACTOR", "1.0"))
+BOOST_FACTOR = float(os.environ.get("SOURCE_BOOST", "1.0"))
