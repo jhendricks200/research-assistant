@@ -301,12 +301,13 @@ def import_legacy(suite: Suite, client: MeteredClient, files: list[str], workers
     done = {c["question"] for c in read_jsonl(out_path)}
     items = []
     for f in files:
+        prefix = "h" if "holdout" in Path(f).name else "m"   # the two original files number from 1 each
         for q in read_jsonl(Path(f).expanduser()):
             if q["q"] not in done:
-                items.append(q)
+                items.append({**q, "_prefix": prefix})
 
     def one(q: dict) -> dict:
-        base = {"id": f"legacy-{int(q['id']):03d}", "split": "dev", "question": q["q"],
+        base = {"id": f"legacy-{q['_prefix']}{int(q['id']):03d}", "split": "dev", "question": q["q"],
                 "legacy_facts": q.get("facts", []),
                 "provenance": {"origin": "legacy", "question_written_by": "model, from the source document",
                                "reviewed_by": None}}
@@ -322,7 +323,7 @@ def import_legacy(suite: Suite, client: MeteredClient, files: list[str], workers
                              SCHEMA_ANSWERABLE, effort="medium", max_tokens=6000)
         check = _check_evidence({"output": data, "source": q["gold"][0]})
         base["provenance"]["answer_key_by"] = rec.model
-        return {**base, "kind": "answerable", "tags": [q["type"], data["question_type"], "legacy"],
+        return {**base, "kind": "answerable", "tags": [q.get("type", "legacy"), data["question_type"], "legacy"],
                 "reference_answer": data["reference_answer"], "key_facts": data["key_facts"],
                 "gold_sources": q["gold"], "gold_passage_ids": check.get("gold_passage_ids", []),
                 "evidence": data["evidence"], "why_hard": data["why_hard"],

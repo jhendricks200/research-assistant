@@ -36,12 +36,12 @@ def _judge(suite: Suite, client: MeteredClient, case: dict, passage: dict, model
     body = f'<passage title="{title[:200]}">\n{passage["text"]}\n</passage>'
     if case["kind"] == "answerable":
         user = (f"<question>{case['question']}</question>\n<facts>\n{_numbered(case['key_facts'])}\n</facts>\n{body}")
-        data, _ = ask_json(client, stage, model, prompts.QREL, user, SCHEMA, effort="low", max_tokens=2000)
+        data, _ = ask_json(client, stage, model, prompts.QREL, user, SCHEMA, effort=suite.cfg.get("qrels_effort") if model == suite.model("qrels") else "low", max_tokens=2000)
         n = len(case["key_facts"])
         return {"supported": sorted({i for i in data["supported"] if 1 <= i <= n})}
     user = (f"<question>{case['question']}</question>\n<believed_absent>{case['unanswerable']['absent_fact']}"
             f"</believed_absent>\n{body}")
-    data, _ = ask_json(client, stage, model, prompts.QREL_UNANSWERABLE, user, SCHEMA_UNANS, effort="low",
+    data, _ = ask_json(client, stage, model, prompts.QREL_UNANSWERABLE, user, SCHEMA_UNANS, effort=suite.cfg.get("qrels_effort") if model == suite.model("qrels") else "low",
                        max_tokens=2000)
     return {"answers": bool(data["answers"]), "quote": data["quote"]}
 
