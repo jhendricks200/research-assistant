@@ -15,7 +15,7 @@ The original harness (`eval/run_eval.py`, kept for the reranker and alternate-em
 | Questions written while reading the source | The question reuses the source's words, which favors keyword search, the feature being tested. | Questions generated under an instruction to use the user's vocabulary, with word overlap against the source measured and reported. |
 | "Right file retrieved" as the retrieval score | In a library of news, the same fact appears in many files. Retrieving a different file that states it was scored as a miss. | Every retrieved passage is judged against the question's key facts. |
 | Unanswerable questions about pizza and faucets | They test nothing the app could plausibly get wrong. | In-domain unanswerable questions: a real document with a detail it does not give, or a real event with an invented name. |
-| Held-out set reused | It was looked at again when the reranker and embedder were tried, so it stopped being held out. | A sealed test split with a logged count of every command that touched it. The old questions are kept as development cases only. |
+| Held-out set reused | It was looked at again when the reranker and embedder were tried, so it stopped being held out. | A sealed test split with a logged count of every command that touched it. The harness can import the old questions as development cases (`legacy`); in the published run they were left out to stay inside the budget. |
 | One run per question | The query rewrite and the answer are both sampled, so one run hides run-to-run variance. | Repeated runs, each with its own rewrite, and a pass-every-run figure. |
 
 ## What a case is
@@ -28,7 +28,7 @@ One line of `suites/<name>/cases.jsonl`. An answerable case carries the question
 2. **Generate.** A model reads the document as the passages the app actually stores and writes one question answerable from the focus passage. It may decline a document that cannot support a good question, in which case the next sampled document is used.
 3. **Verify the answer key by string match.** Every evidence quote must appear verbatim in a passage of the document, or the case is rejected. For invented-name questions, the invented name must have zero exact-phrase hits in the keyword index.
 4. **Audit.** A separate call per case, shown only that case and its evidence, flags ambiguity, a wrong answer key, a key fact that claims more than the evidence, a question that leaks its answer, and unnatural phrasing. Cases judged broken are dropped. `repair` then sends every flagged answerable case to a separate call that fixes only what was flagged, most often a key fact that demanded more than the question asked. The revision must pass the same verbatim evidence check and is audited again; a case still doubtful after that is kept and tagged, and the report counts them. Repair happens before any answer is generated and never looks at a score.
-5. **Split.** A seeded random draw within each stratum assigns cases to `dev` or `test`. The split never looks at any system's score. The original hand-written questions always go to `dev`.
+5. **Split.** A seeded random draw within each stratum assigns cases to `dev` or `test`. The split never looks at any system's score. Imported legacy questions always go to `dev`.
 6. **Check the set without a model.** `stats` reports duplicates, how many of each question's content words appear in its source passage, and where in the document the evidence sits.
 
 ## How retrieval is scored
@@ -65,7 +65,7 @@ Two controls bracket the result. `closed_book` asks the same model the question 
 
 - `selftest`: reference answers must pass; an empty answer, "I don't have anything on that", and a correct answer to a different question must all fail. If any probe lands on the wrong side, grading stops.
 - `consistency`: a sample of answers is graded a second time and changed verdicts are counted.
-- `calib-export` and `calib-score`: a person labels a sample of answers without seeing the judge's verdicts, balanced between answers the judge passed and failed. The judge is used on the test split only if it agrees with the person on at least 90% of fact decisions. The threshold is set before labelling.
+- `calib-export` and `calib-score`: a person labels a sample of answers without seeing the judge's verdicts, balanced between answers the judge passed and failed. The bar is agreement on at least 90% of fact decisions, set before labelling. In the published `library` run this step is still pending, and the results say so.
 
 ## The held-out split
 
@@ -100,4 +100,4 @@ python -m eval.harness sample report
 
 ## Known limits
 
-The questions are written by a model, then filtered and audited, and a person has reviewed a sample. They are not a log of real questions, because the app keeps none. Strata are sampled in fixed numbers, so the headline rate is an average over this question set and not an estimate weighted by how often each kind of document is asked about. The relevance judgments come from a small model whose agreement with a stronger one is measured and reported. Results apply to one frozen snapshot of one library.
+The questions are written by a model, then filtered, audited and repaired by separate model calls; no person has reviewed them yet. They are not a log of real questions, because the app keeps none. Strata are sampled in fixed numbers, so the headline rate is an average over this question set and not an estimate weighted by how often each kind of document is asked about. The relevance judgments come from a small model whose agreement with a stronger one is measured and reported. Results apply to one frozen snapshot of one library.
