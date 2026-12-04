@@ -185,10 +185,7 @@ async def ask_endpoint(req: AskRequest) -> StreamingResponse:
         yield _sse("sources", results)
 
         # 2. Build the grounded prompt using the existing chat helpers.
-        context = chat_module._build_context(results)
-        user_message = (
-            f"Context excerpts:\n\n{context}\n\n---\n\nQuestion: {req.question}"
-        )
+        user_message = chat_module.build_user_message(req.question, results)
 
         # Trim history (MAX_HISTORY pairs) and append new user turn.
         max_msgs = chat_module.MAX_HISTORY * 2

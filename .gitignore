@@ -31,3 +31,11 @@ hf_cache/
 .DS_Store
 .claude/
 .pytest_cache/
+
+# Evaluation suites: retrieved passages, model answers and scratch files stay local.
+eval/suites/*/work/
+eval/suites/*/runs/
+eval/suites/*/spend.jsonl
+# The private library's questions and relevance judgments quote the library itself.
+eval/suites/library/cases.jsonl
+eval/suites/library/qrels.jsonl
