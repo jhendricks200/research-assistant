@@ -196,6 +196,17 @@ def test_end_to_end(env, capsys):
     assert not (env.root / "runs" / "shipped" / "dev" / "errors.jsonl").exists()
 
 
+def test_retrieval_lab_replays_the_shipped_pipeline(env, capsys):
+    from eval.harness import lab
+    s = suite_mod.Suite("t")
+    lab.deep(s, depth=30)
+    lab.diagnose(s)
+    lab.sim(s)
+    out = capsys.readouterr().out
+    done, total = out.split("replay check: ")[1].split(" shipped")[0].split(" of ")
+    assert int(total) > 0 and done == total  # the offline replay is the app's fusion, exactly
+
+
 def test_changing_a_sealed_question_blocks_the_test_split(env):
     path = env.root / "cases.jsonl"
     original = path.read_text()
