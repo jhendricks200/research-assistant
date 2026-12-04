@@ -1,0 +1,42 @@
+{
+  "description": "The author's full private library, frozen copy of 22 Nov 2026: 34,346 documents, 148,727 passages. The index and the questions stay private; this file, the seal, and the results are public.",
+  "seed": 20261204,
+  "audience": {
+    "library": "open-source intelligence material on conflict, foreign state activity and geopolitical competition: news and long-form reports, think-tank reports, daily briefs, Telegram threads, entity profiles, and the owner's own published analysis",
+    "user": "an OSINT analyst who writes long-form analysis and uses the library to check facts, recall details and find sources"
+  },
+  "models": {
+    "generator": "claude-opus-5-5",
+    "auditor": "claude-opus-5-5",
+    "judge": "claude-opus-5-5",
+    "qrels": "claude-haiku-5-5"
+  },
+  "metadata_aliases": {"topics": "lanes"},
+  "capped_type": "report",
+  "strata": {
+    "own":        {"types": ["article", "analysis"], "n": 18, "allow_legacy_docs": true},
+    "entity":     {"types": ["entity"], "n": 8},
+    "thread":     {"types": ["thread"], "n": 8},
+    "brief":      {"types": ["brief"], "n": 10},
+    "think_tank": {"types": ["think_tank_report"], "n": 12},
+    "report":     {"types": ["report"], "n": 44}
+  },
+  "unanswerable": {
+    "absent_detail": {"n": 10},
+    "false_premise": {"n": 10}
+  },
+  "oversample": 3,
+  "test_fraction": 0.6,
+  "reps": {"dev": 2, "test": 3},
+  "pool_depth": 20,
+  "pool_variants": ["vector", "bm25", "hybrid", "shipped"],
+  "calibration_threshold": 0.9,
+  "prereg": {
+    "reps": 3,
+    "confirmatory": [
+      {"name": "H1 retrieval", "claim": "On the test split, the shipped pipeline (vector + keyword + source balancing) differs from vector-only search on `support_full`. Paired sign-flip permutation test over questions, two-sided, alpha 0.05. Reported whichever way it comes out."},
+      {"name": "E1 answers", "claim": "Share of answerable test questions the shipped pipeline answers with every key fact, as an estimate with a 95% bootstrap interval. No comparison is claimed."},
+      {"name": "E2 unanswerable", "claim": "Share of in-domain unanswerable test questions where the shipped pipeline flags the gap or declines, as an estimate with a 95% interval. No comparison is claimed."}
+    ]
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "description": "The bundled sample library (samples/library). Small enough to rebuild and run for a couple of dollars; too small to separate retrieval variants. It exists so the harness can be run end to end by anyone.",
+  "seed": 1,
+  "audience": {
+    "library": "engineering write-ups from one developer's projects: READMEs, design documents and decision records",
+    "user": "an engineer or reviewer trying to understand how the projects work and why they were built that way"
+  },
+  "models": {
+    "generator": "claude-opus-5-5",
+    "auditor": "claude-opus-5-5",
+    "judge": "claude-opus-5-5",
+    "qrels": "claude-haiku-5-5"
+  },
+  "strata": {"docs": {"n": 11}},
+  "unanswerable": {"absent_detail": {"n": 2}, "false_premise": {"n": 2}},
+  "oversample": 1,
+  "test_fraction": 0.5,
+  "reps": {"dev": 2, "test": 2},
+  "pool_depth": 10,
+  "prereg": {
+    "reps": 2,
+    "confirmatory": [
+      {"name": "E1 answers", "claim": "Share of answerable test questions answered with every key fact, as an estimate with a 95% interval. With this few questions the interval is wide and no comparison is claimed."}
+    ]
+  }
+}

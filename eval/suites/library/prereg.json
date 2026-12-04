@@ -1,0 +1,38 @@
+{
+ "sealed_at": "2026-12-04T03:21:29Z",
+ "harness_commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890",
+ "test_sha256": "9c38695eced63e2c60f437797ae8e653ead6da700a7d88800a80f242880f60e0",
+ "dev_sha256": "16386466784b4cdc522494053bbfa41435ac565762bee41d9f924ccf32d464d5",
+ "test_cases": {
+  "answerable": 55,
+  "unanswerable": 12
+ },
+ "corpus": {
+  "collection": "globalrecon_articles",
+  "passages": 148727,
+  "ids_sha256": "89f256d753bb1990f9bad8f54a4161927ee14d500056262acd2f6c3e30e89df1"
+ },
+ "models": {
+  "generator": "claude-opus-5-5",
+  "auditor": "claude-opus-5-5",
+  "judge": "claude-opus-5-5",
+  "qrels": "claude-haiku-5-5"
+ },
+ "runs_per_question": 3,
+ "confirmatory": [
+  {
+   "name": "H1 retrieval",
+   "claim": "On the test split, the shipped pipeline (vector + keyword + source balancing) differs from vector-only search on `support_full`. Paired sign-flip permutation test over questions, two-sided, alpha 0.05. Reported whichever way it comes out."
+  },
+  {
+   "name": "E1 answers",
+   "claim": "Share of answerable test questions the shipped pipeline answers with every key fact, as an estimate with a 95% bootstrap interval. No comparison is claimed."
+  },
+  {
+   "name": "E2 unanswerable",
+   "claim": "Share of in-domain unanswerable test questions where the shipped pipeline flags the gap or declines, as an estimate with a 95% interval. No comparison is claimed."
+  }
+ ],
+ "everything_else": "exploratory; reported with intervals, not used to claim a difference",
+ "stopping_rule": "The test split is run once per variant listed here. No setting is changed after any test result is seen. Reruns only fill rows lost to API errors."
+}

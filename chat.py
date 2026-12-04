@@ -43,6 +43,12 @@ Rules:
 6. For follow-up questions, use conversation history for context but still cite retrieved excerpts for any new factual claims."""
 
 
+NO_RESULTS_ANSWER = (
+    "I don't have any articles in the knowledge base yet. "
+    "Run `python main.py ingest` first."
+)
+
+
 def _build_context(results: list[dict]) -> str:
     parts = []
     for i, r in enumerate(results, 1):
@@ -54,6 +60,45 @@ def _build_context(results: list[dict]) -> str:
         header = f"[{title} | {topic}{' | ' + location if location else ''}]"
         parts.append(f"--- Excerpt {i} {header} ---\n{r['text']}")
     return "\n\n".join(parts)
+
+
+def retrieve(
+    question: str,
+    history: list[dict] | None = None,
+    n_results: int = 8,
+    filters: dict | None = None,
+    queries: list[str] | None = None,
+    **search_overrides,
+) -> tuple[list[str], list[dict]]:
+    """
+    Steps 1 and 2 of the pipeline: rewrite the question, then fused retrieval.
+
+    Returns (queries, results). The evaluation harness calls this same function, passing
+    `queries` to reuse a cached rewrite and `search_overrides` (keyword, report_cap,
+    own_boost) to switch individual retrieval features off.
+    """
+    if queries is None:
+        # Standalone version plus alternate phrasings; history resolves "it" and "that".
+        queries = query_rewriter.rewrite(question, history=history)
+    results = embedder.search_multi(queries, n_results=n_results, filters=filters, **search_overrides)
+    return queries, results
+
+
+def build_user_message(question: str, results: list[dict]) -> str:
+    """The user turn Claude sees: numbered excerpts, then the question."""
+    return f"Context excerpts:\n\n{_build_context(results)}\n\n---\n\nQuestion: {question}"
+
+
+def generate(messages: list[dict], client: anthropic.Anthropic | None = None):
+    """Step 3: one Messages API call with the shipped model, prompt and settings. Returns the response."""
+    client = client or anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
+    return client.messages.create(
+        model=config.CHAT_MODEL,
+        max_tokens=config.CHAT_MAX_TOKENS,
+        system=_SYSTEM,
+        messages=messages,
+        **config.CHAT_PARAMS,
+    )
 
 
 def ask(
@@ -79,22 +124,11 @@ def ask(
     if history is None:
         history = []
 
-    # 1. Rewrite the question into retrieval-optimized variants (standalone +
-    #    alternate phrasings). History is used for anaphora resolution.
-    queries = query_rewriter.rewrite(question, history=history)
+    queries, results = retrieve(question, history, n_results=n_results, filters=filters)
     if debug:
         print("\n[debug] Rewritten queries:")
         for i, q in enumerate(queries, 1):
             print(f"  {i}. {q}")
-
-    # 2. Multi-query retrieval with RRF fusion + similarity threshold.
-    results = embedder.search_multi(
-        queries,
-        n_results=n_results,
-        filters=filters,
-    )
-
-    if debug:
         print(f"\n[debug] Fused {len(results)} chunks after RRF:")
         for i, r in enumerate(results, 1):
             meta = r["metadata"]
@@ -104,33 +138,19 @@ def ask(
             print(f"  {i}. sim={sim} fused={fused}  {title[:60]}")
 
     if not results:
-        answer = (
-            "I don't have any articles in the knowledge base yet. "
-            "Run `python main.py ingest` first."
-        )
+        answer = NO_RESULTS_ANSWER
         history.append({"role": "user", "content": question})
         history.append({"role": "assistant", "content": answer})
         return answer, history
 
-    context = _build_context(results)
-    user_message = f"Context excerpts:\n\n{context}\n\n---\n\nQuestion: {question}"
-
-    history.append({"role": "user", "content": user_message})
+    history.append({"role": "user", "content": build_user_message(question, results)})
 
     # Trim to last MAX_HISTORY exchange pairs
     max_msgs = MAX_HISTORY * 2
     if len(history) > max_msgs:
         history = history[-max_msgs:]
 
-    client = anthropic.Anthropic(api_key=config.ANTHROPIC_API_KEY)
-    response = client.messages.create(
-        model=config.CHAT_MODEL,
-        max_tokens=config.CHAT_MAX_TOKENS,
-        system=_SYSTEM,
-        messages=history,
-        **config.CHAT_PARAMS,
-    )
-    answer = config.text_of(response)
+    answer = config.text_of(generate(history))
     history.append({"role": "assistant", "content": answer})
 
     return answer, history
