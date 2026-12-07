@@ -61,8 +61,8 @@ def cmd_reindex(args: argparse.Namespace) -> None:
     import embedder
     print(f"Embedding every stored passage with {config.EMBED_MODEL or 'the built-in model'}. "
           "On a large library this takes hours; it can be stopped and rerun.")
-    added = embedder.reindex(args.source or None)
-    print(f"Reindexed: {added} passages added to `{embedder.collection_name()}`; keyword index rebuilt.")
+    written = embedder.reindex(args.source or None, source_path=args.source_path or None)
+    print(f"Reindexed: {written} passages embedded into `{embedder.collection_name()}`; keyword index rebuilt.")
 
 
 def cmd_watch(_args: argparse.Namespace) -> None:
@@ -140,6 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     # reindex
     p_re = sub.add_parser("reindex", help="Build the index for EMBED_MODEL from passages already stored")
     p_re.add_argument("--source", default="", help="Collection to copy from (default: the built-in model's)")
+    p_re.add_argument("--source-path", default="",
+                      help="Chroma folder to read that collection from (default: CHROMA_PATH). Use a copy, "
+                           "never a folder another process is writing to")
     p_re.set_defaults(func=cmd_reindex)
 
     # watch
