@@ -1,19 +1,23 @@
 """
 Vector and keyword storage for the document library.
 
-Uses ChromaDB's built-in DefaultEmbeddingFunction (all-MiniLM-L6-v2 via
-onnxruntime - no sentence-transformers dependency required).
+By default vectors come from ChromaDB's built-in DefaultEmbeddingFunction
+(all-MiniLM-L6-v2 via onnxruntime, no extra install, English only). Setting
+EMBED_MODEL to a sentence-transformers model, for example the multilingual
+BAAI/bge-m3, switches every read and write to that model's own index.
 """
 
 import hashlib
 import logging
 import re
 import sqlite3
+import threading
 from pathlib import Path
 
 import chromadb
 
 import config
+import textfix
 
 logger = logging.getLogger(__name__)
 
@@ -40,13 +44,73 @@ def _get_ef():
     return _ef
 
 
+def builtin() -> bool:
+    """True when vectors come from Chroma's built-in model, false when EMBED_MODEL names another."""
+    return not config.EMBED_MODEL
+
+
+def _model_slug() -> str:
+    return re.sub(r"[^A-Za-z0-9]+", "-", config.EMBED_MODEL.split("/")[-1]).strip("-").lower()
+
+
+def collection_name() -> str:
+    """Each embedding model has its own collection: vectors from different models never mix."""
+    return config.COLLECTION_NAME if builtin() else f"{config.COLLECTION_NAME}__{_model_slug()}"
+
+
+_model = None
+_model_lock = threading.Lock()
+MAX_MODEL_TOKENS = 512
+
+
+def _get_model():
+    """Lazy-load the sentence-transformers model named by EMBED_MODEL onto the best device."""
+    global _model
+    with _model_lock:
+        if _model is None:
+            try:
+                import torch
+                from sentence_transformers import SentenceTransformer
+            except ImportError as exc:
+                raise SystemExit(
+                    f"EMBED_MODEL={config.EMBED_MODEL} needs sentence-transformers.\n"
+                    "Run: pip install -r requirements-multilingual.txt"
+                ) from exc
+            device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+            model = SentenceTransformer(config.EMBED_MODEL, device=device)
+            model.max_seq_length = MAX_MODEL_TOKENS
+            if device != "cpu":
+                # Half precision roughly doubles speed on a GPU. Keep it only if it reproduces
+                # the full-precision vectors.
+                probe = ["What did the report say about grain exports?", "Курс евро на 15 октября", "中标金额"]
+                full = model.encode(probe, normalize_embeddings=True)
+                model.half()
+                half = model.encode(probe, normalize_embeddings=True)
+                agree = float((full * half).sum(axis=1).min())
+                if not agree > 0.995:
+                    model.float()
+            _model = model
+        return _model
+
+
+def embed_texts(texts: list[str], batch_size: int = 32) -> list[list[float]]:
+    """Unit-length vectors for passages or queries, from whichever model is configured."""
+    if not texts:
+        return []
+    if builtin():
+        return [list(map(float, v)) for v in _get_ef()(texts)]
+    model = _get_model()
+    with _model_lock:
+        return model.encode(texts, batch_size=batch_size, normalize_embeddings=True).tolist()
+
+
 def prewarm() -> None:
     """
-    Download/load the ONNX model upfront so the first ingest doesn't stall.
+    Download/load the embedding model upfront so the first ingest doesn't stall.
     Call this at the start of run_all() and watch() so failures surface early.
     """
     logger.info("Pre-warming embedding model...")
-    _get_ef()
+    _get_ef() if builtin() else _get_model()
     logger.info("Embedding model ready.")
 
 
@@ -54,10 +118,18 @@ def prewarm() -> None:
 
 def _get_collection() -> chromadb.Collection:
     client = chromadb.PersistentClient(path=config.CHROMA_PATH)
+    if builtin():
+        return client.get_or_create_collection(
+            name=config.COLLECTION_NAME,
+            embedding_function=_get_ef(),
+            metadata={"hnsw:space": "cosine"},
+        )
+    # Vectors are always passed in explicitly for other models, so Chroma holds no embedder.
+    # A wider search beam keeps the approximate index close to exact at this library size.
     return client.get_or_create_collection(
-        name=config.COLLECTION_NAME,
-        embedding_function=_get_ef(),
-        metadata={"hnsw:space": "cosine"},
+        name=collection_name(),
+        embedding_function=None,
+        metadata={"hnsw:space": "cosine", "hnsw:search_ef": 200},
     )
 
 
@@ -115,13 +187,14 @@ def add_chunks(chunks: list[dict], filepath: str = "") -> int:
 
     # With contextual retrieval the vector is built from context + passage, while
     # the stored document stays the bare passage that Claude and the reader see.
-    contextual = any(m.get("context") for m in metadatas)
+    # Any model other than the built-in one is always embedded here, not by Chroma.
+    explicit = not builtin() or any(m.get("context") for m in metadatas)
 
     for i in range(0, len(new_ids), batch_size):
         end = i + batch_size
         kwargs = {}
-        if contextual:
-            kwargs["embeddings"] = _get_ef()([_embed_text(t, m) for t, m in zip(texts[i:end], metadatas[i:end])])
+        if explicit:
+            kwargs["embeddings"] = embed_texts([_embed_text(t, m) for t, m in zip(texts[i:end], metadatas[i:end])])
         collection.add(
             ids=new_ids[i:end],
             documents=texts[i:end],
@@ -136,9 +209,14 @@ def add_chunks(chunks: list[dict], filepath: str = "") -> int:
 
 
 def _embed_text(text: str, meta: dict) -> str:
-    """What the embedder reads for a passage: its context note, if any, then the passage."""
+    """What the embedder reads for a passage: its context note, if any, then the passage.
+    Models with a long window also read the document title first. The built-in model reads
+    only 256 tokens, so there the title would push the end of the passage out of view."""
     context = meta.get("context") or ""
-    return f"{context}\n\n{text}" if context else text
+    if builtin():
+        return f"{context}\n\n{text}" if context else text
+    head = "\n".join(part for part in (meta.get("title") or "", context) if part)
+    return f"{head}\n{text}".strip() if head else text.strip()
 
 
 def matches_topic(topics_value: str, topic: str) -> bool:
@@ -208,7 +286,8 @@ def delete_file(filepath: str) -> int:
 # and writes are skipped with a warning. Build or rebuild it with:
 #   python -c "import embedder; embedder.build_keyword_index()"
 
-KEYWORD_INDEX_PATH = Path(config.CHROMA_PATH) / "keyword_index.sqlite"
+KEYWORD_INDEX_PATH = Path(config.CHROMA_PATH) / (
+    "keyword_index.sqlite" if builtin() else f"keyword_index__{_model_slug()}.sqlite")
 
 _KW_STOP = set("""a an and are as at be been but by can could did do does for from had has have how i if in into is it its
 of on or our so than that the their them then there these they this to too was we were what when where which who whom
@@ -231,7 +310,21 @@ def _kw_connect(readonly: bool) -> sqlite3.Connection | None:
 
 
 def _kw_body(text: str, meta: dict) -> str:
-    return f"{meta.get('title') or ''}\n{meta.get('context') or ''}\n{text}"
+    return textfix.cjk_expand(f"{meta.get('title') or ''}\n{meta.get('context') or ''}\n{text}")
+
+
+def kw_tokens(query: str) -> list[str]:
+    """Search terms of a query in any script. English words drop stop words and anything
+    under three letters; Cyrillic, Arabic and other words are kept from two letters; Chinese,
+    Japanese and Korean text becomes overlapping character pairs, as in the index."""
+    toks = []
+    for t in re.findall(r"[^\W_]+", textfix.cjk_expand(query).lower()):
+        if t.isascii():
+            if len(t) >= 3 and t not in _KW_STOP:
+                toks.append(t)
+        elif len(t) >= 2:
+            toks.append(t)
+    return list(dict.fromkeys(toks))
 
 
 def _kw_add(ids: list[str], texts: list[str], metadatas: list[dict]) -> None:
@@ -292,10 +385,10 @@ def build_keyword_index() -> int:
 
 
 def _kw_search(conn: sqlite3.Connection, query: str, n: int) -> list[str]:
-    toks = [t for t in re.findall(r"[A-Za-z0-9]+", query.lower()) if len(t) >= 3 and t not in _KW_STOP]
+    toks = kw_tokens(query)
     if not toks:
         return []
-    expr = " OR ".join(f'"{t}"' for t in dict.fromkeys(toks))
+    expr = " OR ".join(f'"{t}"' for t in toks)
     rows = conn.execute(
         "select cid from chunks where chunks match ? order by bm25(chunks) limit ?", (expr, n)
     ).fetchall()
@@ -317,11 +410,13 @@ def _query_collection(
     query: str,
     n_results: int,
     chroma_where: dict | None,
+    embedding: list[float] | None = None,
 ) -> list[dict]:
-    kwargs: dict = {
-        "query_texts": [query],
-        "n_results": min(n_results, collection.count()),
-    }
+    kwargs: dict = {"n_results": min(n_results, collection.count())}
+    if builtin():
+        kwargs["query_texts"] = [query]
+    else:
+        kwargs["query_embeddings"] = [embedding if embedding is not None else embed_texts([query])[0]]
     if chroma_where:
         kwargs["where"] = chroma_where
 
@@ -341,25 +436,29 @@ def search(
     query: str,
     n_results: int = 8,
     filters: dict | None = None,
+    embedding: list[float] | None = None,
 ) -> list[dict]:
     """
     Semantic search. Returns list of dicts with keys: id, text, metadata, distance.
 
     filters: optional ChromaDB `where` dict, and/or embedder.topic_filter(topic).
+    embedding: the query's vector, when the caller has already computed it.
     """
     collection = _get_collection()
     total = collection.count()
     if total == 0:
         return []
+    if embedding is None and not builtin():
+        embedding = embed_texts([query])[0]
 
     chroma_where, topic = _parse_filters(filters)
     if topic is None:
-        return _query_collection(collection, query, n_results, chroma_where)
+        return _query_collection(collection, query, n_results, chroma_where, embedding)
 
     # Topic filter: over-fetch from Chroma, then keep chunks tagged with the topic.
     fetch_n = min(max(n_results * 4, 32), total)
     while True:
-        hits = _query_collection(collection, query, fetch_n, chroma_where)
+        hits = _query_collection(collection, query, fetch_n, chroma_where, embedding)
         matched = _filter_by_topic(hits, topic)
         if len(matched) >= n_results or fetch_n >= total:
             return matched[:n_results]
@@ -368,58 +467,76 @@ def search(
 
 # ── Multi-query retrieval with Reciprocal Rank Fusion ──────────────────────
 #
-# MiniLM-L6 is a weak encoder. Running the user's question once against it
-# produces narrow, high-variance recall. We fix this by:
-#   1. Running N rewritten queries (from query_rewriter.rewrite()) in parallel
-#   2. Pulling a larger candidate pool per query (retrieve_per_query=20)
-#   3. Dropping low-similarity noise (similarity < min_similarity)
-#   4. Merging results across queries via Reciprocal Rank Fusion - each chunk's
-#      fused score is sum(1 / (RRF_K + rank_i)) across the queries where it
-#      appeared. RRF is rank-based so it's robust to score-scale mismatch.
-#   5. Returning the top n_results after fusion
+# One question becomes several queries (query_rewriter.plan): the question as typed,
+# a standalone rewrite, alternate phrasings, and translations into the languages its
+# sources are likely written in. Each query is run against the vector index and, for the
+# queries that suit it, against the keyword index. Every list votes for its passages by
+# rank: a passage's fused score is sum(weight / (RRF_K + rank)) over the lists it appears
+# in. Rank-based fusion is robust to the two indexes scoring on different scales, and a
+# passage that several phrasings agree on rises to the top.
 #
-# Chunks that appear in multiple queries' top results get boosted, which is
-# exactly the signal we want: a chunk that matches multiple phrasings of the
-# same question is more likely to be genuinely relevant.
+# What the evaluation on the full library showed (eval/suites/library2/RESULTS.test.md):
+#   - keyword lists deserve more weight than vector lists (KEYWORD_WEIGHT);
+#   - keyword search works best on the question as typed plus its translations, while
+#     vector search benefits from every phrasing;
+#   - capping a dominant source type removed the answer more often than it helped, so
+#     source balancing is off unless configured.
 
 RRF_K = 60  # standard constant for reciprocal rank fusion
 
-# Source balancing: in a corpus where one source type dominates (in the original
-# deployment, news reports were ~94% of chunks), that type crowds everything else
-# out of the final passages. Cap it and boost the types you care most about.
-# Values come from config.py / .env.
 CAPPED_TYPE = config.CAPPED_SOURCE_TYPE
-REPORT_CAP = config.CAPPED_SOURCE_MAX     # at most this many CAPPED_TYPE chunks in the results
-OWN_BOOST = config.BOOST_FACTOR           # fused-score multiplier for BOOSTED types
+REPORT_CAP = config.CAPPED_SOURCE_MAX or None   # at most this many CAPPED_TYPE chunks; None = no cap
+OWN_BOOST = config.BOOST_FACTOR                 # fused-score multiplier for BOOSTED types
 OWN_TYPES = config.BOOSTED_SOURCE_TYPES
+
+
+def _clean(queries: list[str] | None) -> list[str]:
+    out, seen = [], set()
+    for q in queries or []:
+        q = (q or "").strip()
+        if q and q.lower() not in seen:
+            seen.add(q.lower())
+            out.append(q)
+    return out
 
 
 def search_multi(
     queries: list[str],
-    n_results: int = 8,
+    n_results: int | None = None,
     filters: dict | None = None,
     retrieve_per_query: int = 20,
     min_similarity: float = 0.2,
     keyword: bool = True,
     report_cap: int | None = REPORT_CAP,
     own_boost: float = OWN_BOOST,
+    keyword_queries: list[str] | None = None,
+    keyword_weight: float | None = None,
+    vector: bool = True,
 ) -> list[dict]:
     """
     Run multiple retrieval queries and fuse results with Reciprocal Rank Fusion.
 
     Args:
-        queries: List of query strings (typically produced by query_rewriter.rewrite).
-        n_results: How many final results to return after fusion.
+        queries: Queries for the vector index (typically query_rewriter.plan()["dense"]).
+        n_results: How many final results to return after fusion (default config.N_PASSAGES).
         filters: Optional ChromaDB `where` filter applied to every query.
         retrieve_per_query: Candidate pool size per query before fusion (default 20).
-        min_similarity: Drop chunks with cosine similarity below this (default 0.2).
-                        Cosine distance in Chroma is 1 - similarity; we convert.
+        min_similarity: Drop vector hits with cosine similarity below this (default 0.2).
+        keyword: Also search the keyword index.
+        report_cap, own_boost: Source balancing; see config.py.
+        keyword_queries: Queries for the keyword index. Defaults to `queries`.
+        keyword_weight: Weight of each keyword list against a vector list (default config.KEYWORD_WEIGHT).
+        vector: Search the vector index. Off gives keyword-only search.
 
     Returns:
         List of result dicts (text, metadata, distance, fused_score), sorted by
         fused_score descending. Empty list if no queries or all results filtered.
     """
-    if not queries:
+    n_results = n_results or config.N_PASSAGES
+    keyword_weight = config.KEYWORD_WEIGHT if keyword_weight is None else keyword_weight
+    dense_queries = _clean(queries) if vector else []
+    kw_queries = _clean(queries if keyword_queries is None else keyword_queries) if keyword else []
+    if not dense_queries and not kw_queries:
         return []
 
     collection = _get_collection()
@@ -431,15 +548,12 @@ def search_multi(
 
     # Candidate pool keyed by chunk id so we can accumulate RRF scores
     fused: dict[str, dict] = {}
-    kw_conn = _kw_connect(readonly=True) if keyword else None
+    kw_conn = _kw_connect(readonly=True) if kw_queries else None
     kw_cache: dict = {}
 
-    for query in queries:
-        q = (query or "").strip()
-        if not q:
-            continue
-
-        hits = search(q, n_results=retrieve_per_query, filters=search_filters)
+    vectors = embed_texts(dense_queries) if dense_queries and not builtin() else [None] * len(dense_queries)
+    for q, vec in zip(dense_queries, vectors):
+        hits = search(q, n_results=retrieve_per_query, filters=search_filters, embedding=vec)
         for rank, hit in enumerate(hits, start=1):
             similarity = 1.0 - hit["distance"]
             if similarity < min_similarity:
@@ -451,8 +565,10 @@ def search_multi(
             if chunk_id in fused:
                 fused[chunk_id]["fused_score"] += rrf_contribution
                 # Keep the best (lowest) distance across queries for display
-                if hit["distance"] < fused[chunk_id]["distance"]:
+                if hit["distance"] < fused[chunk_id].get("distance", 1.0):
                     fused[chunk_id]["distance"] = hit["distance"]
+                fused[chunk_id].setdefault("text", hit["text"])
+                fused[chunk_id].setdefault("metadata", hit["metadata"])
             else:
                 fused[chunk_id] = {
                     "id": chunk_id,
@@ -462,8 +578,9 @@ def search_multi(
                     "fused_score": rrf_contribution,
                 }
 
-        # Keyword (BM25) hits for the same query, fused on rank like the vector hits.
-        if kw_conn is not None:
+    # Keyword (BM25) hits, fused on rank like the vector hits.
+    if kw_conn is not None:
+        for q in kw_queries:
             try:
                 kw_ids = _kw_search(kw_conn, q, retrieve_per_query * (4 if (topic or chroma_where) else 1))
             except sqlite3.Error as exc:
@@ -478,13 +595,11 @@ def search_multi(
                     and _meta_matches_where(metas[cid][1], chroma_where)
                 ]
             for rank, chunk_id in enumerate(kw_ids[:retrieve_per_query], start=1):
-                rrf_contribution = 1.0 / (RRF_K + rank)
+                rrf_contribution = keyword_weight / (RRF_K + rank)
                 if chunk_id in fused:
                     fused[chunk_id]["fused_score"] += rrf_contribution
                 else:
                     fused[chunk_id] = {"id": chunk_id, "fused_score": rrf_contribution, "distance": 1.0}
-
-    if kw_conn is not None:
         kw_conn.close()
 
     # Fill text/metadata for chunks that only came from keyword search.
@@ -517,6 +632,42 @@ def search_multi(
         if len(out) == n_results:
             break
     return out
+
+
+def reindex(source_collection: str | None = None, batch: int = 256) -> int:
+    """
+    Build the index for the configured EMBED_MODEL from passages that are already stored
+    under another model, by default the built-in one. Nothing is re-chunked or re-tagged:
+    each passage keeps its id and metadata, its text is repaired if it had been decoded with
+    the wrong character set, and it is embedded with the new model. Safe to stop and rerun;
+    passages already copied are skipped. The source index is left untouched.
+    """
+    if builtin():
+        raise SystemExit("Set EMBED_MODEL (for example BAAI/bge-m3) before running reindex.")
+    client = chromadb.PersistentClient(path=config.CHROMA_PATH)
+    src = client.get_collection(name=source_collection or config.COLLECTION_NAME)
+    dst = _get_collection()
+    total, added = src.count(), 0
+    for off in range(0, total, batch):
+        got = src.get(limit=batch, offset=off, include=["documents", "metadatas"])
+        have = set(dst.get(ids=got["ids"], include=[])["ids"])
+        ids, texts, metas = [], [], []
+        for cid, doc, meta in zip(got["ids"], got["documents"], got["metadatas"]):
+            if cid in have:
+                continue
+            meta = dict(meta or {})
+            if meta.get("title"):
+                meta["title"] = textfix.repair(meta["title"])
+            ids.append(cid)
+            texts.append(textfix.repair(doc or ""))
+            metas.append(meta)
+        if ids:
+            dst.add(ids=ids, documents=texts, metadatas=metas,
+                    embeddings=embed_texts([_embed_text(t, m) for t, m in zip(texts, metas)]))
+            added += len(ids)
+        logger.info("reindex: %d of %d passages", min(off + batch, total), total)
+    build_keyword_index()
+    return added
 
 
 def _metas_for(collection: chromadb.Collection, ids: list[str], cache: dict) -> dict:

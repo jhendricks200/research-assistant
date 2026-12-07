@@ -6,7 +6,7 @@ The design follows Anthropic's published guidance on evals: ["Demystifying evals
 
 ## Why the first eval was replaced
 
-The original harness (`eval/run_eval.py`, kept for the reranker and alternate-embedder variants) reported that keyword search plus source balancing lifted a held-out set from 9 of 13 to 13 of 13. Audited against the guidance, that result does not support a claim:
+The original harness (`eval/run_eval.py`, since removed) reported that keyword search plus source balancing lifted a held-out set from 9 of 13 to 13 of 13. Audited against the guidance, that result does not support a claim:
 
 | Problem | Why it matters | What replaces it |
 |---|---|---|
@@ -33,17 +33,31 @@ One line of `suites/<name>/cases.jsonl`. An answerable case carries the question
 
 ## How retrieval is scored
 
-Each question is run several times, and each run gets its own query rewrite from the app's rewriter. Rewrites are cached and shared by every variant, so variants are compared on identical queries. Retrieval goes through `chat.retrieve`, the same function the app calls; a variant is only the keyword arguments that turn a feature off.
+Each question is run several times, and each run gets its own query rewrite from the app's rewriter. Rewrites are cached and shared by every variant, so variants are compared on identical queries. Retrieval goes through `chat.retrieve`, the same function the app calls; a variant is only the keyword arguments that turn a feature off. The one exception is `baseline_v1`, described below.
 
 | Metric | Meaning |
 |---|---|
-| `support_full` | The 8 passages together state every key fact, whatever files they come from. This is the primary retrieval metric. |
-| `hit_passage` | The exact passage the question was written from is among the 8. |
-| `hit_source` | The file the question was written from is among the 8. This is the old metric, kept for comparison. |
+| `support_full` | The passages shown to the model together state every key fact, whatever files they come from. This is the primary retrieval metric. |
+| `hit_passage` | The exact passage the question was written from is among those shown. |
+| `hit_source` | The file the question was written from is among those shown. This is the old metric, kept for comparison. |
 
 `support_full` needs a relevance judgment for each (question, passage) pair. Every passage that any variant put in front of the model is judged, in its own call, against the numbered key facts. Judging everything that is scored leaves no unjudged passages that could tilt a comparison. The bulk judging uses a small model; `qrels-validate` re-judges a sample with a stronger model and reports agreement and Cohen's kappa.
 
 For unanswerable cases, `pool` retrieves 20 passages from each of four retrievers and every one is judged for whether it answers the question after all. A passage the small model flags is re-read by the strong model, and a confirmed hit removes the case from scoring and is reported.
+
+## Comparing against the first version
+
+After suite `library` showed that the search was the weak part, the search was rebuilt: a multilingual embedding model, repaired text, a keyword index for every script, translated queries, weighted fusion, 20 passages. To measure that change, the pipeline as it was first shipped is frozen in `harness/baseline_v1.py`: the old rewriter prompt, the old English-only index and ASCII keyword index, 8 passages, and the source cap and boost. It reads the old index, which `main.py reindex` leaves in place beside the new one, so both pipelines run against the same library on the same day. The answer step is shared; only what reaches it differs.
+
+Variants of the rebuilt search switch one thing off each: `top8` (8 passages), `vector` (no keyword search), `bm25` (no vector search), `no_translation`, `equal_weight` (keyword lists weighted like vector lists), `shipped_no_rewrite`, and `balanced` (source cap and boost back on).
+
+## The retrieval lab
+
+`harness/lab.py` and `harness/lab_ml.py` are for finding out why retrieval misses, without paying for it. `deep` saves the top 200 candidates of each retriever for every query. `diagnose` then reports, for each question, whether its evidence passage was among the candidates at all and at what rank, which separates passages the search cannot reach from passages it reaches and ranks too low. `sim` replays the fusion step over the saved lists under different settings (weights, list depth, caps, number of passages), so a setting can be scored on every question in seconds. `lab_ml` does the same for a candidate embedding model before the app is switched to it, and its `census` command counts passages by script and by encoding damage.
+
+The lab scores with `cover`: the gold passages are among those shown, or passages already judged in `qrels` cover every key fact. Passages the lab surfaces for the first time have no judgment, so `cover` is a lower bound.
+
+Anything chosen in the lab was chosen on questions it had seen. The rule this folder follows is that those questions are then spent: suite `library2` draws new documents with a new seed, excludes every document `library` used (`exclude_suites` in `suite.json`), and seals all of its questions before the first run.
 
 ## How answers are scored
 
@@ -59,13 +73,13 @@ Three judges grade each answer. Each is a separate call that sees only what it n
 
 The judge is a different model from the one that writes answers. "Unclear" verdicts are counted and left out of the rates. An answer cut off by the token limit or refused is counted and shown, never graded as wrong. A failed API call goes to `errors.jsonl` and is retried on the next run; it is never a score.
 
-Two controls bracket the result. `closed_book` asks the same model the question with no passages, which shows how much it could answer from memory. `oracle` hands it the evidence passages directly, which shows the ceiling if retrieval were perfect.
+Two controls bracket the result (run on suite `library`; `library2` did not repeat them, to stay inside its budget). `closed_book` asks the same model the question with no passages, which shows how much it could answer from memory. `oracle` hands it the evidence passages directly, which shows the ceiling if retrieval were perfect.
 
 ## Checks on the graders
 
 - `selftest`: reference answers must pass; an empty answer, "I don't have anything on that", and a correct answer to a different question must all fail. If any probe lands on the wrong side, grading stops.
 - `consistency`: a sample of answers is graded a second time and changed verdicts are counted.
-- `calib-export` and `calib-score`: a person labels a sample of answers without seeing the judge's verdicts, balanced between answers the judge passed and failed. The bar is agreement on at least 90% of fact decisions, set before labelling. In the published `library` run this step is still pending, and the results say so.
+- `calib-export` and `calib-score`: a person labels a sample of answers without seeing the judge's verdicts, balanced between answers the judge passed and failed. The bar is agreement on at least 90% of fact decisions, set before labelling. In the published runs this step is still pending, and the results say so.
 
 ## The held-out split
 

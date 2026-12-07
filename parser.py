@@ -13,6 +13,7 @@ from pathlib import Path
 import yaml
 
 import config
+import textfix
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,9 @@ def extract_frontmatter(filepath: Path) -> tuple[dict, str]:
     If no frontmatter block is found, returns ({}, full_text).
     List values in frontmatter are preserved as lists.
     """
-    text = filepath.read_text(encoding="utf-8", errors="replace")
+    # Scraped sources sometimes arrive already mis-decoded (UTF-8 or Windows-1251 read as
+    # Latin-1). Repair that here, once, so every index downstream holds readable text.
+    text = textfix.repair(filepath.read_text(encoding="utf-8", errors="replace"))
 
     match = FRONTMATTER_RE.match(text)
     if not match:

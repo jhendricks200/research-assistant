@@ -14,9 +14,9 @@ from . import prereg, score, stats
 from .llm import Ledger
 from .suite import Suite, read_jsonl
 
-RETRIEVAL_METRICS = [("support_full", "All key facts in the 8 passages"),
-                     ("hit_passage", "Evidence passage in the 8"),
-                     ("hit_source", "Source file in the 8"),
+RETRIEVAL_METRICS = [("support_full", "All key facts in the passages shown"),
+                     ("hit_passage", "Evidence passage shown"),
+                     ("hit_source", "Source file shown"),
                      ("hit_source_top1", "Source file ranked first"),
                      ("rr", "Reciprocal rank of first supporting passage")]
 
@@ -28,8 +28,8 @@ def _cell(values: list[float], seed: int = 0) -> str:
 
 
 def _variants(suite: Suite, split: str, fname: str) -> list[str]:
-    order = ["shipped", "vector", "hybrid", "vector_balance", "bm25", "shipped_no_rewrite", "shipped_rerank",
-             "bge_shipped", "oracle", "closed_book"]
+    order = ["shipped", "baseline_v1", "top8", "vector", "hybrid", "vector_balance", "bm25", "equal_weight",
+             "no_translation", "shipped_no_rewrite", "balanced", "oracle", "closed_book"]
     have = [d.parent.parent.name for d in (suite.dir / "runs").glob(f"*/{split}/{fname}") if d.stat().st_size]
     return sorted(set(have), key=lambda v: (order.index(v) if v in order else 99, v))
 
@@ -89,8 +89,11 @@ def build(suite: Suite, split: str) -> str:
         for v in rvars:
             w(f"| {v} | " + " | ".join(_cell(score.per_case(ret[v], m, answerable)[1]) for m, _ in RETRIEVAL_METRICS) + " |")
         w("")
+        w("Passages shown to the model per question: "
+          + ", ".join(f"{v} {mean(m['n_passages'] for m in ret[v].values()):.1f}" for v in rvars if ret[v]) + ".\n")
         if "shipped" in ret and len(rvars) > 1:
-            w("Paired differences on `support_full`, in points (same questions, same rewrites):\n")
+            w("Paired differences on `support_full`, in points (same questions; ablations of the shipped "
+              "pipeline share its query plans, `baseline_v1` uses the old rewriter's queries):\n")
             w("| Comparison | Questions | Difference | 95% interval | p (sign-flip) | Better / worse / same |\n|---|---|---|---|---|---|")
             for v in rvars:
                 if v != "shipped":
@@ -99,15 +102,16 @@ def build(suite: Suite, split: str) -> str:
                         w(line)
             w("")
         if "shipped" in ret:
-            w("`support_full` by stratum, shipped pipeline" + (" and vector only" if "vector" in ret else "") + ":\n")
-            w("| Stratum | Questions | shipped |" + (" vector |" if "vector" in ret else "") + "\n|---|---|---|" + ("---|" if "vector" in ret else ""))
+            other = next((v for v in ("baseline_v1", "vector") if v in ret), None)
+            w("`support_full` by stratum, shipped pipeline" + (f" and `{other}`" if other else "") + ":\n")
+            w("| Stratum | Questions | shipped |" + (f" {other} |" if other else "") + "\n|---|---|---|" + ("---|" if other else ""))
             groups = defaultdict(list)
             for cid in answerable:
                 groups[by_id[cid]["tags"][0]].append(cid)
             for s, ids in sorted(groups.items()):
                 row = f"| {s} | {len(ids)} | {_cell(score.per_case(ret['shipped'], 'support_full', ids)[1])} |"
-                if "vector" in ret:
-                    row += f" {_cell(score.per_case(ret['vector'], 'support_full', ids)[1])} |"
+                if other:
+                    row += f" {_cell(score.per_case(ret[other], 'support_full', ids)[1])} |"
                 w(row)
             w("")
             # run-to-run variance from the rewrite step alone
@@ -117,7 +121,7 @@ def build(suite: Suite, split: str) -> str:
                 w(f"Rewrite variance: on {flips} of {len(raw)} questions the shipped pipeline's `support_full` "
                   "changed between runs, with nothing differing except the sampled query rewrite.\n")
             dup = [m["duplicates"] for m in ret["shipped"].values()]
-            w(f"Duplicate passages among the 8 shown to the model: mean {mean(dup):.2f}, "
+            w(f"Duplicate passages among those shown to the model: mean {mean(dup):.2f}, "
               f"at least one duplicate in {stats.fmt_pct(mean(d > 0 for d in dup))} of retrievals.\n")
 
     # ── answers ──

@@ -3,6 +3,8 @@ Research Assistant: CLI entry point.
 
 Commands:
   ingest [--all]              Ingest all .md files in the library
+  keywords                    Rebuild the keyword index from the vector store
+  reindex                     Build the index for EMBED_MODEL from the passages already stored
   watch                       Start file watcher (blocking)
   query <text> [--topic TOPIC]  Semantic search, print top results
   stats                       ChromaDB collection stats
@@ -53,6 +55,14 @@ def cmd_ingest(args: argparse.Namespace) -> None:
 def cmd_keywords(_args: argparse.Namespace) -> None:
     import embedder
     print(f"Keyword index rebuilt: {embedder.build_keyword_index()} chunks")
+
+
+def cmd_reindex(args: argparse.Namespace) -> None:
+    import embedder
+    print(f"Embedding every stored passage with {config.EMBED_MODEL or 'the built-in model'}. "
+          "On a large library this takes hours; it can be stopped and rerun.")
+    added = embedder.reindex(args.source or None)
+    print(f"Reindexed: {added} passages added to `{embedder.collection_name()}`; keyword index rebuilt.")
 
 
 def cmd_watch(_args: argparse.Namespace) -> None:
@@ -126,6 +136,11 @@ def build_parser() -> argparse.ArgumentParser:
     # keywords
     p_kw = sub.add_parser("keywords", help="Rebuild the BM25 keyword index from the vector store")
     p_kw.set_defaults(func=cmd_keywords)
+
+    # reindex
+    p_re = sub.add_parser("reindex", help="Build the index for EMBED_MODEL from passages already stored")
+    p_re.add_argument("--source", default="", help="Collection to copy from (default: the built-in model's)")
+    p_re.set_defaults(func=cmd_reindex)
 
     # watch
     p_watch = sub.add_parser("watch", help="Start file watcher (blocking)")

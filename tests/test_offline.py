@@ -57,11 +57,26 @@ def test_keyword_search_adds_exact_term_matches():
     assert _sources(hits)[0] == "decaf-process.md"
 
 
-def test_report_cap_limits_the_dominant_type():
-    hits = embedder.search_multi(["equipment sales by quarter market report"], n_results=8)
-    assert sum(h["metadata"]["source_type"] == embedder.CAPPED_TYPE for h in hits) <= embedder.REPORT_CAP
-    uncapped = embedder.search_multi(["equipment sales by quarter market report"], n_results=8, report_cap=None)
+def test_report_cap_limits_the_dominant_type_when_switched_on():
+    assert embedder.REPORT_CAP is None  # source balancing is off unless configured
+    uncapped = embedder.search_multi(["equipment sales by quarter market report"], n_results=8)
     assert sum(h["metadata"]["source_type"] == embedder.CAPPED_TYPE for h in uncapped) == 4
+    hits = embedder.search_multi(["equipment sales by quarter market report"], n_results=8, report_cap=3)
+    assert sum(h["metadata"]["source_type"] == embedder.CAPPED_TYPE for h in hits) <= 3
+
+
+def test_keyword_lists_can_use_their_own_queries_and_weight():
+    # The vector query is off-topic; only the keyword query names the document.
+    asked = dict(queries=["burr grinder alignment and retention"], keyword_queries=["Swiss Water Process"], n_results=20)
+    rank = lambda **kw: _sources(embedder.search_multi(**asked, **kw)).index("decaf-process.md")
+    assert rank(keyword_weight=5.0) < rank(keyword_weight=0.1)
+    kw_only = embedder.search_multi(["Swiss Water Process"], vector=False, n_results=3)
+    assert _sources(kw_only)[0] == "decaf-process.md"
+    assert embedder.search_multi([], keyword_queries=[]) == []
+
+
+def test_keyword_tokens_cover_every_script():
+    assert embedder.kw_tokens("курс евро 中标金额 the rate") == ["курс", "евро", "中标", "标金", "金额", "rate"]
 
 
 def test_topic_filter_applies_to_keyword_hits():
@@ -88,3 +103,44 @@ def test_missing_keyword_index_falls_back_to_vector_only(tmp_path):
         assert embedder.search_multi(["cold brew steeping time"])
     finally:
         embedder.KEYWORD_INDEX_PATH = saved
+
+
+class _TinyModel:
+    """Stands in for a sentence-transformers model: hashed bag of words, unit length."""
+
+    def encode(self, texts, **kw):
+        import re
+
+        import numpy as np
+        out = np.zeros((len(texts), 96), dtype="float32")
+        for i, t in enumerate(texts):
+            for w in re.findall(r"\w+", t.lower()):
+                out[i, hash(w) % 96] += 1.0
+            out[i] /= max(np.linalg.norm(out[i]), 1e-9)
+        return out
+
+
+def test_another_embedding_model_gets_its_own_index_and_reindex_repairs_text(monkeypatch, tmp_path):
+    import config
+    russian = "Центральный банк России установил официальный курс евро на 15 октября."
+    garbled = russian.encode("utf-8").decode("latin-1")  # how a mis-decoded scrape is stored
+    embedder.add_chunks([{"text": garbled, "metadata": {"source": "cbr.md", "title": "CBR", "source_type": "report",
+                                                        "section": "(intro)", "chunk_index": 0}}], "cbr.md")
+    try:
+        before = embedder._get_collection().count()
+        monkeypatch.setattr(config, "EMBED_MODEL", "example/tiny-multilingual")
+        monkeypatch.setattr(embedder, "_model", _TinyModel())
+        monkeypatch.setattr(embedder, "KEYWORD_INDEX_PATH", tmp_path / "kw.sqlite")
+        monkeypatch.setattr(embedder, "_get_collection", getattr(embedder._get_collection, "__wrapped__", embedder._get_collection))
+        assert embedder.collection_name() == f"{config.COLLECTION_NAME}__tiny-multilingual"
+        assert embedder._get_collection().count() == 0  # a new model starts with an empty index of its own
+        assert embedder.reindex() == before
+        assert embedder.reindex() == 0  # rerunning copies nothing twice
+        hits = embedder.search_multi(["euro exchange rate"], keyword_queries=["курс евро"], n_results=3)
+        assert hits[0]["text"] == russian  # found by its Russian keywords, stored repaired
+        embedder.add_chunks([{"text": "New passage about kettles.", "metadata": {"source": "k.md", "title": "Kettles",
+                                                                                "section": "(intro)", "chunk_index": 0}}], "k.md")
+        assert embedder._get_collection().count() == before + 1
+    finally:
+        monkeypatch.undo()
+        embedder.delete_file("cbr.md")

@@ -1,0 +1,5 @@
+# Optional: only when EMBED_MODEL names a sentence-transformers model such as BAAI/bge-m3
+# (multilingual search). About 1 GB with torch; the model itself is another 2.3 GB on first use.
+-r requirements.txt
+sentence-transformers>=6.3,<7
+torch>=2.15

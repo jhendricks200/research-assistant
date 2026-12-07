@@ -1,0 +1,46 @@
+{
+ "sealed_at": "2026-12-04T14:53:55Z",
+ "harness_commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3",
+ "test_sha256": "bab970663d3480fc2ff95a40e14bdd6c365abd10909229b6505603515ffb7837",
+ "dev_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+ "test_cases": {
+  "answerable": 55,
+  "unanswerable": 12
+ },
+ "corpus": {
+  "collection": "globalrecon_articles__bge-m3",
+  "passages": 148727,
+  "ids_sha256": "89f256d753bb1990f9bad8f54a4161927ee14d500056262acd2f6c3e30e89df1"
+ },
+ "models": {
+  "generator": "claude-opus-5-5",
+  "auditor": "claude-opus-5-5",
+  "judge": "claude-opus-5-5",
+  "qrels": "claude-haiku-5-5"
+ },
+ "runs_per_question": 2,
+ "confirmatory": [
+  {
+   "name": "H1 answers",
+   "claim": "On the test split, the rebuilt pipeline (`shipped`: multilingual embeddings, repaired text, all-script keyword index, translated queries, keyword-weighted fusion, 20 passages, no source cap) differs from the pipeline as first shipped (`baseline_v1`) in the share of answerable questions answered with every key fact. Paired sign-flip permutation test over questions, two-sided, alpha 0.05. One answer per question per pipeline. Reported whichever way it comes out."
+  },
+  {
+   "name": "H2 retrieval",
+   "claim": "On the test split, `shipped` differs from `baseline_v1` on `support_full`, two runs per question, each with its own query rewrite. Same test, same alpha. Reported whichever way it comes out."
+  },
+  {
+   "name": "E1 answers",
+   "claim": "Share of answerable test questions `shipped` answers with every key fact, as an estimate with a 95% bootstrap interval."
+  },
+  {
+   "name": "E2 unanswerable",
+   "claim": "Share of in-domain unanswerable test questions where `shipped` flags the gap or declines, as an estimate with a 95% interval, beside the same figure for `baseline_v1`. More passages give a model more chances to answer anyway, so a drop here would be a regression and is reported as one."
+  },
+  {
+   "name": "E3 grounding",
+   "claim": "Share of factual claims in `shipped` answers that a retrieved passage states, as an estimate. Graded for `shipped` only."
+  }
+ ],
+ "everything_else": "exploratory; reported with intervals, not used to claim a difference",
+ "stopping_rule": "The test split is run once per variant listed here. No setting is changed after any test result is seen. Reruns only fill rows lost to API errors."
+}

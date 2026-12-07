@@ -1,0 +1,6 @@
+{"at": "2026-12-04T14:53:57Z", "command": "library2 retrieve shipped baseline_v1 top8 vector bm25 no_translation balanced --split test --reps 2 --budget 14.00", "commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3"}
+{"at": "2026-12-04T15:00:31Z", "command": "library2 qrels --split test --budget 14.00", "commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3"}
+{"at": "2026-12-04T15:05:33Z", "command": "library2 answer shipped baseline_v1 --split test --reps 1 --budget 14.00", "commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3"}
+{"at": "2026-12-04T15:06:53Z", "command": "library2 judge shipped baseline_v1 --split test --judges facts,abstain --budget 14.00", "commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3"}
+{"at": "2026-12-04T15:08:13Z", "command": "library2 judge shipped --split test --judges grounded --budget 14.00", "commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3"}
+{"at": "2026-12-04T15:08:57Z", "command": "library2 report --split test", "commit": "1c98e4383018d522c5ff5c31b85edae5c84b18c3"}
