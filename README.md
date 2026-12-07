@@ -16,31 +16,54 @@ Optional topic filters apply to both indexes. Conversation history keeps the las
 
 ## Results
 
-On questions it had never been tuned against, the assistant answered all 13 answerable ones with every required fact and a citation, up from 9 of 13 with vector search alone. It declined both questions the library couldn't answer.
+On 55 held-out questions about my own library, the assistant gave an answer containing every required fact 63% of the time (95% interval 51 to 75). On the 12 questions the library cannot answer it declined or flagged the gap in 92% of runs, and 7 of the 1,151 factual claims in its answers had no supporting passage. The misses are retrieval misses: handed the right passages, the same model answered all 55.
 
-I measured every change on my own library before adopting it. I wrote questions where I knew which document held the answer and which facts a correct answer had to contain, tuned on a first set of 30, then wrote a held-out set of 15 (13 answerable, 2 not) and scored it once without changing any settings. These runs used Claude Sonnet 4.6 for answers.
+These numbers come from a rebuilt evaluation. My first one reported 13 of 13 on a held-out set against 9 of 13 for vector search alone. When I audited it against Anthropic's guidance on evals, that result did not hold up: four questions changing is p = 0.125 on an exact paired test, the grader was substring matching, and the questions were written while reading the source. The new eval fixes each of those, and it did not reproduce the old headline. The method is in [eval/README.md](eval/README.md), the full tables are in [RESULTS.test.md](eval/suites/library/RESULTS.test.md), and the plan fixed before the held-out run is in [prereg.json](eval/suites/library/prereg.json).
 
-| Held-out set, 13 answerable | Vector search only (before) | Vector + keyword + source balancing (shipped) |
+### How it was measured
+
+A model wrote one question for each of 112 documents sampled at random within six strata of the library (my own analysis, entity profiles, Telegram threads, daily briefs, think-tank reports, news reports). Every answer key had to quote the source verbatim, a separate auditor call reviewed every case, and flagged cases were repaired or dropped before any answer was generated. 20 of the 112 are unanswerable on purpose: a real document missing the detail asked for, or a real event with an invented name. 67 questions (55 answerable, 12 not) were sealed as the test split and run once, three runs per question, after the analysis plan was written down. Answers come from Claude Sonnet 5.5 through the app's own code path. Claude Opus 5.5 grades each required fact separately. The whole eval cost $25.92 over 5,202 API calls.
+
+### Held-out results
+
+| Shipped pipeline, 55 answerable and 12 unanswerable test questions | Result (95% interval) |
+|---|---|
+| Answer conveys every required fact | 63.0% (51 to 75) |
+| Does so on all three runs of a question | 58.2% |
+| The 8 retrieved passages contain every required fact | 61.8% (50 to 74) |
+| Unanswerable question declined or gap flagged | 91.7% (78 to 100) |
+| Answers with no claim the passages fail to state | 96.5% (93 to 99) |
+| Same model given the evidence passages directly | 100% |
+| Same model with no library | 0% |
+
+When the passages lacked a required fact, the answer said the sources did not cover it in 45 of 59 runs and gave an answer anyway in 14.
+
+### The retrieval change I shipped did not show a benefit
+
+The one comparison I committed to in advance was the shipped pipeline (vector + keyword + source balancing) against vector search alone, on whether the 8 passages contain every required fact. The difference was +1.8 points (interval -5.5 to +9.7, p = 0.76): 6 questions better, 5 worse, 44 the same. With 55 questions a difference under about 13 points cannot be told from zero, so this is no detectable benefit, where my first eval had claimed a clear one.
+
+The rest is exploratory, read after the fact, and each needs a fresh held-out set before I act on it:
+
+| Variant, 55 test questions | Passages contain every required fact | Shipped minus variant, points (p) |
 |---|---|---|
-| Answers with the required facts | 9 | **13** |
-| Right source in the 8 passages | 6 | **10** |
-| Right source ranked first | 2 | **5** |
-| Unanswerable questions declined | 2 of 2 | 2 of 2 |
+| Keyword search only | 73.9% | -12.1 (0.007) |
+| Shipped, without the query rewrite | 69.1% | -7.3 (0.12) |
+| Vector + keyword, no source balancing | 67.9% | -6.1 (0.06) |
+| **Shipped** | **61.8%** | |
+| Vector only | 60.0% | +1.8 (0.76) |
+| Vector + source balancing, no keyword | 52.7% | +9.1 (0.010) |
 
-The tuning set moved the same way: answers with the required facts went from 12 to 23 of 26, and the right source reached the top 8 on 21 questions instead of 17. Every answer cited its sources.
+Three things stand out. Keyword search alone found more than the shipped pipeline. Source balancing, which caps news reports at 3 of the 8 passages, appears to cost recall: on questions about news reports the shipped pipeline found the facts 41% of the time against 51% for vector search, while on my own analysis it found them 100% of the time against 88%. And the Haiku query rewrite did not help. All four think-tank questions failed under every variant.
 
-### What I tested and left out
+### Limits
 
-Two heavier upgrades ranked the right source higher, but neither found it more often once both question sets were counted, so I kept the simpler pipeline:
+The judge passed its self-test, and when it graded a sample twice it changed 0 of 22 fact verdicts and 2 of 28 answered-or-declined verdicts. It has not yet been checked against a person's labels; a blind sample of 20 is prepared for that. The questions are model-written, with a median of 31 words and explicit dates and outlets, and on average 39% of a question's content words appear in its source passage. Real questions are shorter and vaguer, which probably flatters keyword search here. Some strata are small (4 or 5 test questions). The results describe one frozen copy of one library.
 
-| Variant (held-out, 13 answerable) | Source in 8 | Ranked first | Cost |
-|---|---|---|---|
-| + cross-encoder reranker (bge-reranker-base, top 40 reranked to 8) | 11 | 7 | about 2 seconds more per question |
-| Stronger embedding model (bge-base-en-v1.5) + keyword + balancing | 10 | 8 | 90-minute re-embed, 2.3 GB more disk |
+### Earlier experiments, not re-run
 
-Across all 39 answerable questions, the shipped pipeline found the right source 31 times, the reranker version 32 and the stronger embedder 30.
+My first eval also tried a cross-encoder reranker (bge-reranker-base) and a stronger embedding model (bge-base-en-v1.5) on 13 held-out questions. Neither found the right source more often than the shipped pipeline there, so I left them out. Thirteen questions cannot separate those variants, and I have not re-run them on the new set.
 
-The default embedder reads only the first 256 tokens of each passage, and 81% of passages in my library are longer than that. That is why passage size is now a setting, and why contextual retrieval (below) is paired with shorter passages.
+The default embedder reads only the first 256 tokens of each passage, and 81% of passages in my library are longer than that. That is why passage size is a setting, and why contextual retrieval (below) is paired with shorter passages.
 
 ## Contextual retrieval (optional)
 
@@ -96,7 +119,7 @@ The offline tests index a tiny fixture library (12 made-up notes about brewing c
 .venv/bin/python -m pytest tests -q
 ```
 
-The evaluation harness scores retrieval and answers against `eval/questions.jsonl`: 12 questions about the sample library, the kind a reviewer might ask about the projects, including one it should decline. Rewrites are made once with Haiku and cached, so comparing retrieval variants is free. A full run costs about 24 API calls and is capped at 30.
+The rigorous harness lives in `eval/harness/` and is described in [eval/README.md](eval/README.md); `python -m pytest tests/test_eval_harness.py` runs all of it offline against a fake model. The original, smaller harness is still here for the reranker and embedder variants. It scores retrieval and answers against `eval/questions.jsonl`: 12 questions about the sample library, the kind a reviewer might ask about the projects, including one it should decline. Rewrites are made once with Haiku and cached, so comparing retrieval variants is free. A full run costs about 24 API calls and is capped at 30.
 
 ```bash
 .venv/bin/python eval/run_eval.py rewrite

@@ -1,0 +1,8 @@
+{"at": "2026-12-04T03:21:32Z", "command": "library retrieve shipped vector hybrid vector_balance bm25 shipped_no_rewrite --split test --budget 22", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:28:07Z", "command": "library qrels --split test --budget 22", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:30:11Z", "command": "library answer shipped --split test --budget 22", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:32:04Z", "command": "library answer oracle closed_book --split test --reps 1 --budget 22", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:33:54Z", "command": "library judge shipped oracle closed_book --split test --budget 27", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:37:03Z", "command": "library judge shipped --split test --judges grounded --budget 27", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:39:00Z", "command": "library consistency shipped --split test --n 30 --budget 27", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
+{"at": "2026-12-04T03:39:15Z", "command": "library report --split test", "commit": "fb2feada395f6b2c36bdb410b54c879eb2c68890"}
