@@ -23,7 +23,6 @@ as typed, so chat always makes progress.
 
 import json
 import logging
-import re
 
 import anthropic
 
@@ -98,24 +97,6 @@ def _format_history(history: list[dict] | None) -> str:
     return transcript
 
 
-def _extract_json(text: str) -> dict | None:
-    """Pull the first JSON object out of a Haiku response, tolerating stray wrapping."""
-    text = text.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\n?|\n?```$", "", text).strip()
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        # Fall back to grabbing the first {...} blob
-        match = re.search(r"\{.*\}", text, re.DOTALL)
-        if match:
-            try:
-                return json.loads(match.group(0))
-            except json.JSONDecodeError:
-                return None
-        return None
-
-
 def _dedupe(queries: list[str]) -> list[str]:
     seen, out = set(), []
     for q in queries:
@@ -160,15 +141,14 @@ def plan(question: str, history: list[dict] | None = None) -> dict:
             output_config={"format": {"type": "json_schema", "schema": _SCHEMA}},
             **config.HAIKU_PARAMS,
         )
-        raw = config.text_of(response)
     except Exception as exc:
         logger.warning("Query rewrite failed: %s - falling back to raw question", exc)
         return fallback
-
-    data = _extract_json(raw)
-    if not data or not isinstance(data, dict):
-        logger.warning("Query rewrite returned unparseable JSON: %r", raw[:200])
+    if response.stop_reason != "end_turn":
+        # Structured output guarantees valid JSON only for a complete reply.
+        logger.warning("Query rewrite stopped on %s - falling back to raw question", response.stop_reason)
         return fallback
+    data = json.loads(config.text_of(response))
 
     standalone = (data.get("standalone") or "").strip()
     phrasings = _dedupe([standalone] + list(data.get("variations") or []))[:_N_VARIATIONS]

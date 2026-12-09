@@ -190,6 +190,9 @@ async def ask_endpoint(req: AskRequest) -> StreamingResponse:
         # Trim history (MAX_HISTORY pairs) and append new user turn.
         max_msgs = chat_module.MAX_HISTORY * 2
         history_msgs = history_msgs[-max_msgs:]
+        # The browser's window can start on an answer whose question was cut off; drop it.
+        while history_msgs and history_msgs[0]["role"] != "user":
+            history_msgs.pop(0)
         history_msgs.append({"role": "user", "content": user_message})
 
         # 3. Stream Claude answer.
@@ -211,7 +214,19 @@ async def ask_endpoint(req: AskRequest) -> StreamingResponse:
                         asyncio.run_coroutine_threadsafe(
                             queue.put(("delta", delta)), loop
                         )
-                asyncio.run_coroutine_threadsafe(queue.put(("done", None)), loop)
+                    final = s.get_final_message()
+                if final.stop_reason == "refusal":
+                    category = getattr(getattr(final, "stop_details", None), "category", None)
+                    asyncio.run_coroutine_threadsafe(queue.put(("error", {
+                        "code": "refusal",
+                        "message": ("Claude declined to answer this question "
+                                    f"(safety category: {category or 'unspecified'}). "
+                                    "Rephrasing it, or asking about one part at a time, may help."),
+                    })), loop)
+                    return
+                # "max_tokens" means the answer was cut off; the UI can offer Continue on it.
+                asyncio.run_coroutine_threadsafe(
+                    queue.put(("done", {"stop_reason": final.stop_reason})), loop)
             except anthropic.RateLimitError as exc:
                 asyncio.run_coroutine_threadsafe(
                     queue.put(
@@ -268,7 +283,7 @@ async def ask_endpoint(req: AskRequest) -> StreamingResponse:
             while True:
                 event, payload = await queue.get()
                 if event == "done":
-                    yield _sse("done", {})
+                    yield _sse("done", payload or {})
                     return
                 if event == "error":
                     yield _sse("error", payload)

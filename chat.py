@@ -148,14 +148,19 @@ def ask(
         history.append({"role": "assistant", "content": answer})
         return answer, history
 
+    # Keep the last MAX_HISTORY whole exchanges, then add the new question, so the
+    # conversation sent never starts with an answer whose question was cut off.
+    history = history[-MAX_HISTORY * 2:]
     history.append({"role": "user", "content": build_user_message(question, results)})
 
-    # Trim to last MAX_HISTORY exchange pairs
-    max_msgs = MAX_HISTORY * 2
-    if len(history) > max_msgs:
-        history = history[-max_msgs:]
-
-    answer = config.text_of(generate(history))
+    response = generate(history)
+    answer = config.text_of(response)
+    if response.stop_reason == "refusal":
+        category = getattr(getattr(response, "stop_details", None), "category", None)
+        answer = (f"Claude declined to answer this question (safety category: {category or 'unspecified'}). "
+                  "Rephrasing it, or asking about one part at a time, may help.")
+    elif response.stop_reason == "max_tokens":
+        answer += "\n\n[The answer was cut off at the length limit.]"
     history.append({"role": "assistant", "content": answer})
 
     return answer, history

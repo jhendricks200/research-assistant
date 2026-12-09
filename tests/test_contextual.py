@@ -36,7 +36,7 @@ class FakeMessages:
         return SimpleNamespace(content=[
             SimpleNamespace(type="thinking", thinking=""),
             SimpleNamespace(type="text", text=f"  {NOTE}\n"),
-        ])
+        ], stop_reason="end_turn")
 
 
 @pytest.fixture
@@ -73,6 +73,19 @@ def test_failed_call_is_reported_and_not_cached(fake, monkeypatch):
     chunks = [{"text": CHUNK, "metadata": {}}]
     assert contextualizer.add_context(chunks, DOC) == 1
     assert chunks[0]["context"] == ""
+
+
+def test_refusal_is_reported_and_not_cached(fake, monkeypatch):
+    monkeypatch.setattr(fake, "create", lambda **kw: SimpleNamespace(content=[], stop_reason="refusal"))
+    chunks = [{"text": CHUNK, "metadata": {}}]
+    assert contextualizer.add_context(chunks, DOC) == 1
+    assert chunks[0]["context"] == ""
+
+    # A later run should ask again rather than reuse the refusal.
+    monkeypatch.setattr(fake, "create", FakeMessages().create)
+    again = [{"text": CHUNK, "metadata": {}}]
+    assert contextualizer.add_context(again, DOC) == 0
+    assert again[0]["context"] == NOTE
 
 
 def test_long_documents_are_windowed_around_the_passage():
