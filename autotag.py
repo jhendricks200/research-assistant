@@ -38,8 +38,19 @@ Given a document title and excerpt, return a JSON object with these fields:
 - entities: list of named things the document is about (tools, libraries, products, organizations)
 - status: one of "published", "draft", or "archived"
 - source_type: one of "article", "analysis", "note", "report", "reference"
+"""
 
-Return ONLY valid JSON. No explanation, no markdown fences."""
+_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["topics", "tags", "entities", "status", "source_type"],
+    "properties": {
+        "topics": {"type": "array", "items": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "entities": {"type": "array", "items": {"type": "string"}},
+        "status": {"type": "string", "enum": ["published", "draft", "archived"]},
+        "source_type": {"type": "string", "enum": ["article", "analysis", "note", "report", "reference"]},
+    },
+}
 
 
 def _build_prompt(title: str, excerpt: str) -> str:
@@ -65,18 +76,13 @@ def _call_haiku(title: str, excerpt: str) -> dict:
         max_tokens=512,
         system=_SYSTEM,
         messages=[{"role": "user", "content": _build_prompt(title, excerpt)}],
+        output_config={"format": {"type": "json_schema", "schema": _SCHEMA}},
         **config.HAIKU_PARAMS,
     )
-    raw = config.text_of(response).strip()
-
-    # Strip markdown fences if model adds them anyway
-    if raw.startswith("```"):
-        raw = raw.split("```")[1]
-        if raw.startswith("json"):
-            raw = raw[4:]
-        raw = raw.strip()
-
-    return json.loads(raw)
+    if response.stop_reason in ("refusal", "max_tokens"):
+        # Raised as a decode error so autotag_file logs it and leaves the file untouched.
+        raise json.JSONDecodeError(f"no tags (stop_reason={response.stop_reason})", "", 0)
+    return json.loads(config.text_of(response))
 
 
 def autotag_file(filepath: Path) -> dict:

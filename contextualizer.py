@@ -95,7 +95,7 @@ def _document_window(document: str, chunk: str) -> str:
     return document[start:start + MAX_DOC_CHARS]
 
 
-def _generate(document: str, chunk: str) -> str:
+def _generate(document: str, chunk: str) -> str | None:
     response = _get_client().messages.create(
         model=config.AUTOTAG_MODEL,
         max_tokens=200,
@@ -109,6 +109,8 @@ def _generate(document: str, chunk: str) -> str:
         }],
         **config.HAIKU_PARAMS,
     )
+    if response.stop_reason == "refusal":
+        return None  # not cached, so the next ingest of the file tries again
     return " ".join(config.text_of(response).split())
 
 
@@ -138,6 +140,10 @@ def add_context(chunks: list[dict], document: str) -> int:
                 context = _generate(document, chunk["text"])
             except anthropic.APIError as exc:
                 logger.warning("Context generation failed (%s); passage indexed without it", exc)
+                chunk["context"] = ""
+                return False
+            if context is None:
+                logger.warning("Context generation declined; passage indexed without it")
                 chunk["context"] = ""
                 return False
             chunk["context"] = context
