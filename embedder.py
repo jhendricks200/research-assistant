@@ -634,40 +634,61 @@ def search_multi(
     return out
 
 
-def reindex(source_collection: str | None = None, batch: int = 256) -> int:
+def reindex(source_collection: str | None = None, batch: int = 256, source_path: str | None = None) -> int:
     """
     Build the index for the configured EMBED_MODEL from passages that are already stored
     under another model, by default the built-in one. Nothing is re-chunked or re-tagged:
     each passage keeps its id and metadata, its text is repaired if it had been decoded with
-    the wrong character set, and it is embedded with the new model. Safe to stop and rerun;
-    passages already copied are skipped. The source index is left untouched.
+    the wrong character set, and it is embedded with the new model. The source index is only
+    read.
+
+    Run again later and it brings the index in step with the source: passages added since are
+    embedded, passages whose text or metadata changed are embedded again, and passages no
+    longer in the source are removed. Unchanged passages are skipped, so it is also safe to
+    stop and rerun.
+
+    `source_path` reads the source collection from another Chroma folder, for keeping this
+    index in step with a library that a different install ingests into. Point it at a copy of
+    that folder, never at a folder another process is writing to.
+
+    Returns the number of passages embedded.
     """
     if builtin():
         raise SystemExit("Set EMBED_MODEL (for example BAAI/bge-m3) before running reindex.")
-    client = chromadb.PersistentClient(path=config.CHROMA_PATH)
-    src = client.get_collection(name=source_collection or config.COLLECTION_NAME)
+    src_client = chromadb.PersistentClient(path=source_path or config.CHROMA_PATH)
+    src = src_client.get_collection(name=source_collection or config.COLLECTION_NAME)
     dst = _get_collection()
-    total, added = src.count(), 0
+    total, written, seen = src.count(), 0, set()
     for off in range(0, total, batch):
         got = src.get(limit=batch, offset=off, include=["documents", "metadatas"])
-        have = set(dst.get(ids=got["ids"], include=[])["ids"])
+        seen.update(got["ids"])
+        old = dst.get(ids=got["ids"], include=["documents", "metadatas"])
+        have = {i: (d, m) for i, d, m in zip(old["ids"], old["documents"], old["metadatas"])}
         ids, texts, metas = [], [], []
         for cid, doc, meta in zip(got["ids"], got["documents"], got["metadatas"]):
-            if cid in have:
-                continue
             meta = dict(meta or {})
             if meta.get("title"):
                 meta["title"] = textfix.repair(meta["title"])
+            text = textfix.repair(doc or "")
+            if cid in have and have[cid][0] == text and dict(have[cid][1] or {}) == meta:
+                continue
             ids.append(cid)
-            texts.append(textfix.repair(doc or ""))
+            texts.append(text)
             metas.append(meta)
         if ids:
-            dst.add(ids=ids, documents=texts, metadatas=metas,
-                    embeddings=embed_texts([_embed_text(t, m) for t, m in zip(texts, metas)]))
-            added += len(ids)
+            dst.upsert(ids=ids, documents=texts, metadatas=metas,
+                       embeddings=embed_texts([_embed_text(t, m) for t, m in zip(texts, metas)]))
+            written += len(ids)
         logger.info("reindex: %d of %d passages", min(off + batch, total), total)
+    gone = []
+    for off in range(0, dst.count(), 5000):
+        gone += [i for i in dst.get(limit=5000, offset=off, include=[])["ids"] if i not in seen]
+    for off in range(0, len(gone), 5000):
+        dst.delete(ids=gone[off:off + 5000])
+    if gone:
+        logger.info("reindex: removed %d passages no longer in the source", len(gone))
     build_keyword_index()
-    return added
+    return written
 
 
 def _metas_for(collection: chromadb.Collection, ids: list[str], cache: dict) -> dict:

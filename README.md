@@ -27,6 +27,13 @@ echo "EMBED_MODEL=BAAI/bge-m3" >> .env
 
 `reindex` copies every passage from the existing index into a new one built with the new model, repairing text on the way, and rebuilds the keyword index beside it. The old index is left in place, so removing the `EMBED_MODEL` line switches back. The model is a 2.3 GB download on first use and reads up to 512 tokens of each passage, where the built-in model reads 256. On my library (148,727 passages) the embedding pass took about four hours on an Apple M4.
 
+Run `reindex` again after later ingests and it brings the new index in step: new passages are embedded, edited ones are embedded again, and removed ones are dropped. If another install does the ingesting (mine has its own importers and runs on a schedule), point `reindex` at a copy of that install's index with `--source-path`, so this one never opens a folder the other is writing to:
+
+```bash
+cp -cR ~/other-install/chroma_db ~/source_copy      # APFS clone: instant, no extra space
+.venv/bin/python main.py reindex --source globalrecon_articles --source-path ~/source_copy
+```
+
 Source balancing from the first version (a cap on how many passages one source type may take, and a score boost for others) is still available through `SOURCE_CAP` and `SOURCE_BOOST`, and is off by default. The evaluation below is why.
 
 ## Results

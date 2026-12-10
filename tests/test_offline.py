@@ -120,6 +120,42 @@ class _TinyModel:
         return out
 
 
+def test_reindex_keeps_in_step_with_a_library_ingested_elsewhere(monkeypatch, tmp_path):
+    """A second install reads a copy of another install's index and mirrors adds, edits and removals."""
+    import chromadb
+
+    import config
+    other = chromadb.PersistentClient(path=str(tmp_path / "other"))
+    lib = other.create_collection("lib", embedding_function=None)
+
+    def put(ids, texts):
+        lib.upsert(ids=ids, documents=texts, embeddings=[[0.1, 0.2, 0.3]] * len(ids),
+                   metadatas=[{"source": f"{i}.md", "title": i, "source_type": "report"} for i in ids])
+
+    garbled = "Курс евро на 15 октября.".encode("utf-8").decode("latin-1")
+    put(["a", "b", "c"], ["Grinders and burr size.", garbled, "Water hardness and scale."])
+    monkeypatch.setattr(config, "EMBED_MODEL", "example/tiny-sync")
+    monkeypatch.setattr(embedder, "_model", _TinyModel())
+    monkeypatch.setattr(embedder, "KEYWORD_INDEX_PATH", tmp_path / "kw.sqlite")
+    monkeypatch.setattr(embedder, "_get_collection", getattr(embedder._get_collection, "__wrapped__", embedder._get_collection))
+    try:
+        dst = embedder._get_collection()
+        assert dst.count() == 0
+        assert embedder.reindex("lib", source_path=str(tmp_path / "other")) == 3
+        assert dst.get(ids=["b"])["documents"] == ["Курс евро на 15 октября."]
+        assert embedder.reindex("lib", source_path=str(tmp_path / "other")) == 0
+
+        put(["a", "d"], ["Grinders, burr size and retention.", "Descaling a kettle with citric acid."])
+        lib.delete(ids=["c"])
+        assert embedder.reindex("lib", source_path=str(tmp_path / "other")) == 2  # a edited, d new
+        assert sorted(dst.get(include=[])["ids"]) == ["a", "b", "d"]
+        assert dst.get(ids=["a"])["documents"] == ["Grinders, burr size and retention."]
+        hits = embedder.search_multi(["descaling"], keyword_queries=["citric acid"], n_results=2)
+        assert hits[0]["metadata"]["source"] == "d.md"
+    finally:
+        monkeypatch.undo()
+
+
 def test_another_embedding_model_gets_its_own_index_and_reindex_repairs_text(monkeypatch, tmp_path):
     import config
     russian = "Центральный банк России установил официальный курс евро на 15 октября."
